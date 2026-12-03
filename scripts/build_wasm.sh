@@ -13,7 +13,7 @@ T="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
 for pair in "reachai-public:public:/" "reachai-app:app:/app/"; do
   IFS=: read -r bin dir base <<< "$pair"
   wasm-bindgen --target web --no-typescript --out-dir "$OUT/$dir" --out-name "$bin" "$T/$bin.wasm"
-  if command -v wasm-opt >/dev/null; then wasm-opt -Oz -o "$OUT/$dir/${bin}_bg.wasm" "$OUT/$dir/${bin}_bg.wasm"; fi
+  if command -v wasm-opt >/dev/null; then wasm-opt -O3 -o "$OUT/$dir/${bin}_bg.wasm" "$OUT/$dir/${bin}_bg.wasm"; fi
   # Generated loader (no inline script, so the content security policy stays strict).
   printf "import init from './%s.js';\ninit();\n" "$bin" > "$OUT/$dir/loader.js"
   cat > "$OUT/$dir/index.html" <<HTML

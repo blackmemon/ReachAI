@@ -78,11 +78,7 @@ const fn s(
     }
 }
 
-const fn xs(
-    key: &'static str,
-    label: &'static str,
-    options: &'static [&'static str],
-) -> Column {
+const fn xs(key: &'static str, label: &'static str, options: &'static [&'static str]) -> Column {
     Column {
         key,
         label,

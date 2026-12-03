@@ -199,6 +199,8 @@ struct State {
     api: Api,
     me: Option<Me>,
     auth_tab: u8,
+    /// secret fields currently shown as plain text (Show / Hide)
+    revealed: std::collections::BTreeSet<String>,
     booted: bool,
     dark: bool,
     sb_open: bool,
@@ -252,6 +254,11 @@ enum Msg {
     StepDel(usize),
     StepOpen(usize),
     OpenAddContacts,
+    Reveal(String),
+    /// Tab (false) or Shift+Tab (true): move the focus between inputs.
+    TabKey(bool),
+    /// Escape: close the dialog, the filter drawer or the open drawer.
+    EscKey,
     AcSeqs(Result<Value, String>),
     AcPeople(Result<Value, String>),
     AcSeq(String),
@@ -382,7 +389,24 @@ pub fn run() -> iced::Result {
         .font(theme::SEMIBOLD)
         .font(theme::MONO)
         .default_font(theme::GEIST)
+        .subscription(subscription)
         .run()
+}
+
+fn subscription(_s: &State) -> iced::Subscription<Msg> {
+    // listen_with sees the key even when a focused text input captured it (an input captures Escape)
+    iced::event::listen_with(|ev, _status, _window| match ev {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
+            modifiers,
+            ..
+        }) => Some(Msg::TabKey(modifiers.shift())),
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            ..
+        }) => Some(Msg::EscKey),
+        _ => None,
+    })
 }
 
 fn boot() -> (State, Task<Msg>) {
@@ -392,6 +416,7 @@ fn boot() -> (State, Task<Msg>) {
         api: api.clone(),
         me: None,
         auth_tab: 0,
+        revealed: Default::default(),
         booted: false,
         dark: theme::saved_dark(),
         sb_open: false,
@@ -504,6 +529,7 @@ fn load_table(s: &mut State) -> Task<Msg> {
 }
 
 fn go(s: &mut State, page: String) -> Task<Msg> {
+    s.revealed.clear();
     s.record = None;
     s.dialog = Dialog::None;
     s.notice = None;
@@ -530,7 +556,10 @@ fn go(s: &mut State, page: String) -> Task<Msg> {
 /// Exact counts for the numbers shown on a page (one small query each: page size 1, total only).
 fn kpi_loads(s: &State, page: &str) -> Task<Msg> {
     let list: &[(&str, &str, &str)] = match page {
-        "lists" => &[("lists", "type", "Contacts"), ("lists", "type", "Companies")],
+        "lists" => &[
+            ("lists", "type", "Contacts"),
+            ("lists", "type", "Companies"),
+        ],
         "enrichment" => &[
             ("enrichment", "kind", "People"),
             ("enrichment", "kind", "Companies"),
@@ -644,7 +673,12 @@ fn go_inner(s: &mut State, page: String) -> Task<Msg> {
                 vec![Filter {
                     col: if page == "lists" { "type" } else { "kind" }.into(),
                     op: "eq".into(),
-                    value: if page == "lists" { "Contacts" } else { "People" }.into(),
+                    value: if page == "lists" {
+                        "Contacts"
+                    } else {
+                        "People"
+                    }
+                    .into(),
                 }]
             } else if page == "emails" {
                 // Emails opens on the Inbox folder (no received mail is stored, so it is empty).
@@ -711,7 +745,13 @@ fn settings_load(s: &mut State) -> Task<Msg> {
 
 fn update(s: &mut State, m: Msg) -> Task<Msg> {
     match m {
+        Msg::Reveal(k) => {
+            if !s.revealed.remove(&k) {
+                s.revealed.insert(k);
+            }
+        }
         Msg::AuthTab(t) => {
+            s.revealed.clear();
             s.auth_tab = t;
             s.notice = None;
         }
@@ -869,7 +909,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 format!("/api/records/{}/{}", s.tbl.res, id),
                 None,
                 Msg::Rec,
-            )
+            );
         }
         Msg::New if s.page == "followups" && s.ptab == 0 => {
             return update(s, Msg::OpenAddContacts);
@@ -1107,19 +1147,55 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 s.extra.step_open = None;
             }
         }
+        Msg::TabKey(back) => {
+            return if back {
+                iced::widget::operation::focus_previous()
+            } else {
+                iced::widget::operation::focus_next()
+            };
+        }
+        Msg::EscKey => {
+            if !matches!(s.dialog, Dialog::None) {
+                s.dialog = Dialog::None;
+            } else if s.fopen {
+                s.fopen = false;
+            } else if s.record.is_some() {
+                s.edit_drawer = false;
+                s.record = None;
+                s.notice = None;
+            }
+        }
         Msg::OpenAddContacts => {
             s.dialog = Dialog::AddContacts(AcDlg::default());
-            let body = json!({"page": 1, "page_size": 100, "search": "", "sort": [], "filters": []});
+            let body =
+                json!({"page": 1, "page_size": 100, "search": "", "sort": [], "filters": []});
             return Task::batch([
-                call(s, "POST", "/api/records/sequences/query".into(), Some(body.clone()), Msg::AcSeqs),
-                call(s, "POST", "/api/records/people/query".into(), Some(body), Msg::AcPeople),
+                call(
+                    s,
+                    "POST",
+                    "/api/records/sequences/query".into(),
+                    Some(body.clone()),
+                    Msg::AcSeqs,
+                ),
+                call(
+                    s,
+                    "POST",
+                    "/api/records/people/query".into(),
+                    Some(body),
+                    Msg::AcPeople,
+                ),
             ]);
         }
         Msg::AcSeqs(Ok(v)) => {
             if let Dialog::AddContacts(d) = &mut s.dialog {
                 d.seqs = rows_of(&v)
                     .iter()
-                    .map(|r| (r.id.clone(), r.data.get("sequence").map(sv).unwrap_or_default()))
+                    .map(|r| {
+                        (
+                            r.id.clone(),
+                            r.data.get("sequence").map(sv).unwrap_or_default(),
+                        )
+                    })
                     .collect();
             }
         }
@@ -1201,7 +1277,11 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
             err(s, e);
         }
         Msg::StepOpen(i) => {
-            s.extra.step_open = if s.extra.step_open == Some(i) { None } else { Some(i) }
+            s.extra.step_open = if s.extra.step_open == Some(i) {
+                None
+            } else {
+                Some(i)
+            }
         }
         Msg::StepDup(i) => {
             if let Some(x) = s.extra.steps.get(i) {
@@ -1641,6 +1721,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
             }
         }
         Msg::DlgClose => {
+            s.revealed.clear();
             let reload = matches!(s.dialog, Dialog::Import(_));
             s.dialog = Dialog::None;
             if reload && !s.tbl.res.is_empty() {
@@ -1650,6 +1731,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
 
         // ---- settings ----
         Msg::Tab(t) => {
+            s.revealed.clear();
             s.set.tab = t;
             s.notice = None;
             return settings_load(s);
@@ -1860,6 +1942,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 .as_object()
                 .map(|o| o.iter().map(|(k, v)| (k.clone(), sv(v))).collect())
                 .unwrap_or_default();
+            s.revealed.clear();
             s.dialog = Dialog::Integ(IntegDlg {
                 key,
                 provider,
@@ -2076,26 +2159,23 @@ fn view(s: &State) -> El<'_> {
 fn view_inner(s: &State) -> El<'_> {
     let p = ui::pal_of(s.dark);
     let main: El = scrollable(
-        container(
-            {
-                let head: El = if s.page == "meetings" && can(s, "meetings", "create") {
-                    row![
-                        container(page_header(s, p)).width(Length::Fill),
-                        ui::btn(p, ui::K::Pri, "Add Meeting", Some("plus"), false)
-                            .on_press(Msg::New)
-                    ]
-                    .align_y(iced::Alignment::End)
-                    .into()
-                } else {
-                    page_header(s, p)
-                };
-                let mut c = column![head].spacing(12);
-                if s.notice.is_some() {
-                    c = c.push(notice(s));
-                }
-                c.push(view_page(s))
-            },
-        )
+        container({
+            let head: El = if s.page == "meetings" && can(s, "meetings", "create") {
+                row![
+                    container(page_header(s, p)).width(Length::Fill),
+                    ui::btn(p, ui::K::Pri, "Add Meeting", Some("plus"), false).on_press(Msg::New)
+                ]
+                .align_y(iced::Alignment::End)
+                .into()
+            } else {
+                page_header(s, p)
+            };
+            let mut c = column![head].spacing(12);
+            if s.notice.is_some() {
+                c = c.push(notice(s));
+            }
+            c.push(view_page(s))
+        })
         .padding(iced::Padding {
             top: 13.0,
             right: 16.0,
@@ -2136,21 +2216,15 @@ fn view_inner(s: &State) -> El<'_> {
             .style(ui::fill(|p| p.bg, 0.0))
             .into()
     };
-    let drawer_rec = s
-        .record
-        .as_ref()
-        .filter(|r| {
-            (r.id.is_none() && r.res != "templates")
-                || s.edit_drawer
-                || !(pages::has_detail(&s.page) || r.res == "people")
-        });
+    let drawer_rec = s.record.as_ref().filter(|r| {
+        (r.id.is_none() && r.res != "templates")
+            || s.edit_drawer
+            || !(pages::has_detail(&s.page) || r.res == "people")
+    });
     if s.fopen && drawer_rec.is_none() {
         iced::widget::stack![
             base,
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(ui::scrim_s),
+            scrim(),
             container(
                 container(pages::filter_drawer(s))
                     .width(if phone() {
@@ -2170,10 +2244,7 @@ fn view_inner(s: &State) -> El<'_> {
         // Tasks add/edit is a centred dialog in the artifact, not a side drawer.
         iced::widget::stack![
             base,
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(ui::scrim_s),
+            scrim(),
             container(
                 container(view_task_dialog(s, r))
                     .max_width(720)
@@ -2186,10 +2257,7 @@ fn view_inner(s: &State) -> El<'_> {
     } else if let Some(r) = drawer_rec {
         iced::widget::stack![
             base,
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(ui::scrim_s),
+            scrim(),
             container(
                 container(view_record(s, r))
                     .width(if phone() {
@@ -2212,10 +2280,7 @@ fn view_inner(s: &State) -> El<'_> {
     {
         iced::widget::stack![
             base,
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(ui::scrim_s),
+            scrim(),
             container(
                 container(pages::person_panel(s, r))
                     .width(if phone() {
@@ -2234,10 +2299,7 @@ fn view_inner(s: &State) -> El<'_> {
     } else if !matches!(s.dialog, Dialog::None) {
         iced::widget::stack![
             base,
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(ui::scrim_s),
+            scrim(),
             container(
                 container(
                     scrollable(container(view_dialog(s, &s.dialog)).padding(24))
@@ -2254,6 +2316,19 @@ fn view_inner(s: &State) -> El<'_> {
     } else {
         base
     }
+}
+
+/// Dark backdrop behind a drawer or dialog. It takes the clicks (nothing behind it reacts)
+/// and a click on it closes the drawer or dialog.
+fn scrim<'a>() -> El<'a> {
+    iced::widget::mouse_area(
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui::scrim_s),
+    )
+    .on_press(Msg::EscKey)
+    .into()
 }
 
 fn vline_sb<'a>() -> El<'a> {
@@ -2425,15 +2500,15 @@ fn view_login(s: &State) -> El<'_> {
     ]
     .spacing(4);
     let inp = |k: &'static str, label: &'static str, secret: bool| -> El<'_> {
-        column![
-            ui::label(label),
-            ui::input(label, s.f.get(k).map(|x| x.as_str()).unwrap_or(""))
-                .on_input(move |v| Msg::Field(k, v))
-                .on_submit(Msg::Submit)
-                .secure(secret)
-        ]
-        .spacing(8)
-        .into()
+        let t = ui::input(label, s.f.get(k).map(|x| x.as_str()).unwrap_or(""))
+            .on_input(move |v| Msg::Field(k, v))
+            .on_submit(Msg::Submit);
+        let t: El = if secret {
+            ui::secret_row(p, t, s.revealed.contains(k), Msg::Reveal(k.to_string()))
+        } else {
+            t.into()
+        };
+        column![ui::label(label), t].spacing(8).into()
     };
     let mut c = column![
         row![
@@ -2597,14 +2672,14 @@ fn sidebar<'a>(s: &'a State, p: ui::P) -> El<'a> {
             bottom: 8.0,
             left: 12.0,
         }))
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(4)
-                    .scroller_width(4)
-                    .margin(2)
-            ))
-            .style(ui::scroll_style)
-            .height(Length::Fill),
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .scroller_width(4)
+                .margin(2)
+        ))
+        .style(ui::scroll_style)
+        .height(Length::Fill),
         ui::hline(|p| p.sbb),
         foot
     ])
@@ -2617,9 +2692,7 @@ fn sidebar<'a>(s: &'a State, p: ui::P) -> El<'a> {
 fn view_page(s: &State) -> El<'_> {
     let p = ui::pal_of(s.dark);
     if let Some(r) = &s.record {
-        if (r.id.is_some() || r.res == "templates")
-            && !s.edit_drawer
-            && pages::has_detail(&s.page)
+        if (r.id.is_some() || r.res == "templates") && !s.edit_drawer && pages::has_detail(&s.page)
         {
             return pages::detail(s, r);
         }
@@ -2953,7 +3026,11 @@ fn fmt_date(v: &str, short: bool) -> String {
     ];
     let p: Vec<&str> = v.split('-').collect();
     if p.len() == 3 {
-        if let (Ok(y), Ok(m), Ok(d)) = (p[0].parse::<u32>(), p[1].parse::<usize>(), p[2].parse::<u32>()) {
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            p[0].parse::<u32>(),
+            p[1].parse::<usize>(),
+            p[2].parse::<u32>(),
+        ) {
             if (1..=12).contains(&m) {
                 return if short {
                     format!("{} {}", M[m - 1], d)
@@ -2978,12 +3055,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     let owned: Vec<shared::Column> = match &o.cols {
         Some(list) => list
             .iter()
-            .filter_map(|(k, l)| {
-                res.col(k).map(|c| shared::Column {
-                    label: l,
-                    ..*c
-                })
-            })
+            .filter_map(|(k, l)| res.col(k).map(|c| shared::Column { label: l, ..*c }))
             .collect(),
         None => res.table_cols().copied().collect(),
     };
@@ -3013,11 +3085,9 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             let on = if val.is_empty() {
                 s.tbl.q.filters.is_empty()
             } else {
-                s.tbl
-                    .q
-                    .filters
-                    .iter()
-                    .any(|f| &f.col == col && (&f.value == val || (val == "overdue" && f.op == "lt")))
+                s.tbl.q.filters.iter().any(|f| {
+                    &f.col == col && (&f.value == val || (val == "overdue" && f.op == "lt"))
+                })
             };
             cr = cr.push(
                 button(ui::tm(l.clone(), 12.0))
@@ -3046,9 +3116,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     .spacing(8)
     .align_y(iced::Alignment::Center);
     if res.import && can(s, perm, "create") {
-        top = top.push(
-            ui::btn(p, ui::K::Out, "Import", None, true).on_press(Msg::OpenImport),
-        );
+        top = top.push(ui::btn(p, ui::K::Out, "Import", None, true).on_press(Msg::OpenImport));
     }
     if let Some((l, pg)) = o.top_extra.filter(|_| !phone()) {
         top = top.push(ui::btn(p, ui::K::Out, l, None, true).on_press(Msg::Go(pg.into())));
@@ -3074,14 +3142,14 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             row![
                 ui::icon("search", 16.0, p.mfg),
                 ui::input("Search", &s.tbl.search)
-                .on_input(Msg::Search)
-                .on_submit(Msg::RunSearch)
-                .style(|th, st| {
-                    let mut x = ui::input_style(th, st);
-                    x.border.width = 0.0;
-                    x.background = iced::Background::Color(iced::Color::TRANSPARENT);
-                    x
-                })
+                    .on_input(Msg::Search)
+                    .on_submit(Msg::RunSearch)
+                    .style(|th, st| {
+                        let mut x = ui::input_style(th, st);
+                        x.border.width = 0.0;
+                        x.background = iced::Background::Color(iced::Color::TRANSPARENT);
+                        x
+                    })
             ]
             .spacing(0)
             .align_y(iced::Alignment::Center)
@@ -3093,7 +3161,11 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             Length::Fixed(360.0)
         })
         .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0)),
-        Space::new().width(if phone() { Length::Shrink } else { Length::Fill }),
+        Space::new().width(if phone() {
+            Length::Shrink
+        } else {
+            Length::Fill
+        }),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
@@ -3161,7 +3233,8 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         .avatars
         .unwrap_or(matches!(res.key, "people" | "companies"));
     let widths: Vec<f32> = cols.iter().map(|c| col_width(c, rows, o)).collect();
-    let name_w = widths[0].max(120.0 + if show_av { 40.0 } else { 0.0 }) + if show_av { 40.0 } else { 0.0 };
+    let name_w =
+        widths[0].max(120.0 + if show_av { 40.0 } else { 0.0 }) + if show_av { 40.0 } else { 0.0 };
     let name_w = if let Some(k) = o.sub_key {
         let sub = rows
             .iter()
@@ -3225,23 +3298,21 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     for (i, c) in cols.iter().enumerate().skip(1) {
         right_head = right_head.push(sort_btn(c, widths[i], 12.0));
     }
-    let act_head = (
-        container(ui::tm("Actions", 12.0).color(p.mfg))
-            .width(act_w)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 20.0,
-                bottom: 0.0,
-                left: 12.0,
-            })
-            .height(HEAD_H)
-            .center_y(HEAD_H)
-            .align_x(if seq_act {
-                iced::alignment::Horizontal::Left
-            } else {
-                iced::alignment::Horizontal::Right
-            })
-    );
+    let act_head = (container(ui::tm("Actions", 12.0).color(p.mfg))
+        .width(act_w)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 20.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .height(HEAD_H)
+        .center_y(HEAD_H)
+        .align_x(if seq_act {
+            iced::alignment::Horizontal::Left
+        } else {
+            iced::alignment::Horizontal::Right
+        }));
     // The Actions column is frozen on the right edge (always visible, like the frozen name column).
     let mut acts = column![
         container(act_head).height(HEAD_H).center_y(HEAD_H),
@@ -3276,7 +3347,11 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             ui::link_text_w(
                 shown.clone(),
                 14.0,
-                if o.plain_name { p.fg } else { ui::link_color(p) },
+                if o.plain_name {
+                    p.fg
+                } else {
+                    ui::link_color(p)
+                },
                 iced::font::Weight::Semibold,
             )
         } else if o.plain_name {
@@ -3334,50 +3409,48 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                     .center_y(ROW_H - 1.0),
             );
         }
-        let act_cell = (
-            container(if seq_act {
-                let st = r.data.get("status").map(sv).unwrap_or_default();
-                let mut b = row![ui::btn(p, ui::K::Out, "Open", None, true)
-                    .on_press(Msg::Open(r.id.clone()))]
-                .spacing(4)
-                .align_y(iced::Alignment::Center);
-                if st != "Completed" {
-                    b = b.push(
-                        ui::btn(
-                            p,
-                            ui::K::Pri,
-                            if st == "Active" { "Pause" } else { "Activate" },
-                            None,
-                            true,
-                        )
-                        .on_press(Msg::Open(r.id.clone())),
-                    );
-                }
-                b = b.push(ui::icon_btn(p, "trash", 32.0).on_press(Msg::Open(r.id.clone())));
-                El::from(b)
-            } else {
-                match o.action {
-                    Some((l, ic)) => ui::btn(p, ui::K::Out, l, Some(ic), true),
-                    None => ui::btn_r(p, ui::K::Out, "Actions", "chevD"),
-                }
-                .on_press(Msg::Open(r.id.clone()))
-                .into()
-            })
-            .width(act_w)
-            .align_x(if seq_act {
-                iced::alignment::Horizontal::Left
-            } else {
-                iced::alignment::Horizontal::Right
-            })
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 20.0,
-                bottom: 0.0,
-                left: 12.0,
-            })
-            .height(ROW_H - 1.0)
-            .center_y(ROW_H - 1.0)
-        );
+        let act_cell = (container(if seq_act {
+            let st = r.data.get("status").map(sv).unwrap_or_default();
+            let mut b =
+                row![ui::btn(p, ui::K::Out, "Open", None, true).on_press(Msg::Open(r.id.clone()))]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center);
+            if st != "Completed" {
+                b = b.push(
+                    ui::btn(
+                        p,
+                        ui::K::Pri,
+                        if st == "Active" { "Pause" } else { "Activate" },
+                        None,
+                        true,
+                    )
+                    .on_press(Msg::Open(r.id.clone())),
+                );
+            }
+            b = b.push(ui::icon_btn(p, "trash", 32.0).on_press(Msg::Open(r.id.clone())));
+            El::from(b)
+        } else {
+            match o.action {
+                Some((l, ic)) => ui::btn(p, ui::K::Out, l, Some(ic), true),
+                None => ui::btn_r(p, ui::K::Out, "Actions", "chevD"),
+            }
+            .on_press(Msg::Open(r.id.clone()))
+            .into()
+        })
+        .width(act_w)
+        .align_x(if seq_act {
+            iced::alignment::Horizontal::Left
+        } else {
+            iced::alignment::Horizontal::Right
+        })
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 20.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .height(ROW_H - 1.0)
+        .center_y(ROW_H - 1.0));
         acts = acts.push(column![act_cell, ui::hline(|p| p.bd)]);
         right = right.push(column![rr, ui::hline(|p| p.bd)]);
     }
@@ -3499,7 +3572,9 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         } else {
             let t = ui::input(col.label, &val);
             if editable {
-                t.on_input(move |v| Msg::Edit(k.clone(), v)).into()
+                t.on_input(move |v| Msg::Edit(k.clone(), v))
+                    .on_submit(Msg::Save)
+                    .into()
             } else {
                 t.into()
             }
@@ -3516,13 +3591,22 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         // artifact layout: Meeting / With + Date / Time + Length / Status
         let mut by: BTreeMap<&'static str, El> = built.into_iter().collect();
         let mut take = |k: &'static str| by.remove(k).unwrap_or_else(|| Space::new().into());
-        for (a, b) in [("", "meeting"), ("with", "date"), ("time", "length"), ("status", ""), ("host", "calendar")] {
+        for (a, b) in [
+            ("", "meeting"),
+            ("with", "date"),
+            ("time", "length"),
+            ("status", ""),
+            ("host", "calendar"),
+        ] {
             c = c.push(if a.is_empty() {
                 take(b)
             } else if b.is_empty() {
-                row![container(take(a)).width(Length::FillPortion(1)), Space::new().width(Length::FillPortion(1))]
-                    .spacing(16)
-                    .into()
+                row![
+                    container(take(a)).width(Length::FillPortion(1)),
+                    Space::new().width(Length::FillPortion(1))
+                ]
+                .spacing(16)
+                .into()
             } else {
                 row![take(a), take(b)].spacing(16).into()
             });
@@ -3594,16 +3678,20 @@ fn view_task_dialog<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         let label = format!("{}{}", col.label, if col.required { " *" } else { "" });
         let input: El = if col.kind == ColKind::Select {
             let opts: Vec<String> = col.options.iter().map(|o| o.to_string()).collect();
-            ui::pick(opts, if val.is_empty() { None } else { Some(val) }, move |v| {
-                Msg::Edit(key.to_string(), v)
-            })
+            ui::pick(
+                opts,
+                if val.is_empty() { None } else { Some(val) },
+                move |v| Msg::Edit(key.to_string(), v),
+            )
             .placeholder("Select")
             .width(Length::Fill)
             .into()
         } else {
             let t = ui::input(col.label, &val);
             if editable {
-                t.on_input(move |v| Msg::Edit(key.to_string(), v)).into()
+                t.on_input(move |v| Msg::Edit(key.to_string(), v))
+                    .on_submit(Msg::Save)
+                    .into()
             } else {
                 t.into()
             }
@@ -3622,9 +3710,16 @@ fn view_task_dialog<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
     };
     let head = container(
         row![
-            ui::tb(if r.id.is_some() { "Edit task" } else { "New task" }, 16.0)
-                .color(p.fg)
-                .width(Length::Fill),
+            ui::tb(
+                if r.id.is_some() {
+                    "Edit task"
+                } else {
+                    "New task"
+                },
+                16.0
+            )
+            .color(p.fg)
+            .width(Length::Fill),
             ui::icon_btn(p, "x", 32.0).on_press(Msg::Close)
         ]
         .align_y(iced::Alignment::Center),
@@ -3647,14 +3742,22 @@ fn view_task_dialog<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         foot = if r.confirm_delete {
             foot.push(ui::btn(p, ui::K::Des, "Yes, delete", None, false).on_press(Msg::Delete))
         } else {
-            foot.push(ui::btn(p, ui::K::Out, "Delete", Some("trash"), false).on_press(Msg::AskDelete))
+            foot.push(
+                ui::btn(p, ui::K::Out, "Delete", Some("trash"), false).on_press(Msg::AskDelete),
+            )
         };
     }
     foot = foot.push(ui::btn(p, ui::K::Out, "Cancel", None, false).on_press(Msg::Close));
     if editable {
         foot = foot.push(
-            ui::btn(p, ui::K::Pri, if r.id.is_some() { "Save" } else { "Save task" }, None, false)
-                .on_press(Msg::Save),
+            ui::btn(
+                p,
+                ui::K::Pri,
+                if r.id.is_some() { "Save" } else { "Save task" },
+                None,
+                false,
+            )
+            .on_press(Msg::Save),
         );
     }
     column![
@@ -4129,15 +4232,22 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                     for f in p["fields"].as_array().cloned().unwrap_or_default() {
                         let k = sv(&f["key"]);
                         let kk = k.clone();
+                        let ti = ui::input("", d.creds.get(&k).map(|x| x.as_str()).unwrap_or(""))
+                            .on_input(move |v| Msg::IntCred(kk.clone(), v));
+                        let field: El = if f["secret"] == true {
+                            ui::secret_row(
+                                ui::pal_of(s.dark),
+                                ti,
+                                s.revealed.contains(&format!("int:{k}")),
+                                Msg::Reveal(format!("int:{k}")),
+                            )
+                        } else {
+                            ti.into()
+                        };
                         c = c.push(
-                            row![
-                                text(sv(&f["label"])).width(200),
-                                text_input("", d.creds.get(&k).map(|x| x.as_str()).unwrap_or(""))
-                                    .on_input(move |v| Msg::IntCred(kk.clone(), v))
-                                    .secure(f["secret"] == true)
-                                    .padding(6)
-                            ]
-                            .spacing(10),
+                            row![text(sv(&f["label"])).width(200), field]
+                                .spacing(10)
+                                .align_y(iced::Alignment::Center),
                         );
                     }
                 }
@@ -4160,11 +4270,9 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                 .and_then(|id| d.seqs.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()));
             let q = d.q.to_lowercase();
             let mut list = column![].spacing(0);
-            for (id, name, company, email) in d
-                .people
-                .iter()
-                .filter(|(_, n, c, e)| q.is_empty() || format!("{n} {c} {e}").to_lowercase().contains(&q))
-            {
+            for (id, name, company, email) in d.people.iter().filter(|(_, n, c, e)| {
+                q.is_empty() || format!("{n} {c} {e}").to_lowercase().contains(&q)
+            }) {
                 let id2 = id.clone();
                 let sub = format!(
                     "{} - {}",
@@ -4173,9 +4281,14 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                 );
                 list = list.push(
                     row![
-                        container(ui::check(d.sel.contains(id)).on_toggle(move |on| Msg::AcToggle(id2.clone(), on)))
-                            .width(48),
-                        ui::t(name.clone(), 14.0).color(p.fg).width(Length::FillPortion(1)),
+                        container(
+                            ui::check(d.sel.contains(id))
+                                .on_toggle(move |on| Msg::AcToggle(id2.clone(), on))
+                        )
+                        .width(48),
+                        ui::t(name.clone(), 14.0)
+                            .color(p.fg)
+                            .width(Length::FillPortion(1)),
                         ui::muted(p, sub, 14.0).width(Length::FillPortion(2)),
                     ]
                     .spacing(8)
@@ -4454,13 +4567,21 @@ fn view_settings(s: &State) -> El<'_> {
     let mut c = column![body].spacing(14);
     if s.set.tab == "profile" {
         c = c.push(ui::tb("Change password", 16.0).color(p.fg)).push(
-            row![
-                text_input("Current password", &s.set.pw_cur)
-                    .secure(true)
-                    .on_input(Msg::PwCur),
-                text_input("New password", &s.set.pw_new)
-                    .secure(true)
-                    .on_input(Msg::PwNew),
+            column![
+                ui::secret_row(
+                    p,
+                    ui::input("Current password", &s.set.pw_cur).on_input(Msg::PwCur),
+                    s.revealed.contains("pw_cur"),
+                    Msg::Reveal("pw_cur".into())
+                ),
+                ui::secret_row(
+                    p,
+                    ui::input("New password", &s.set.pw_new)
+                        .on_input(Msg::PwNew)
+                        .on_submit(Msg::PwSave),
+                    s.revealed.contains("pw_new"),
+                    Msg::Reveal("pw_new".into())
+                ),
                 ui::btn(p, ui::K::Out, "Change", None, false).on_press(Msg::PwSave)
             ]
             .spacing(8),

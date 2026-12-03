@@ -61,3 +61,39 @@ Every page now has its own layout, built from its own note in `docs/design-map.m
 What was checked: each page was opened in a browser at 1440 px and compared with the artifact (light and dark for several pages); the Dashboard was also checked at 600 px. The checklist with a yes/partly answer for every page is Part 2 of `docs/design-map.md`.
 What was NOT checked: every page at tablet and phone width, every page in both colour modes, every dialog and every state (errors, long text), and click-through of every button after the redesign. The Playwright screenshots used here use a software renderer.
 What is not built because the app stores no such data or has no such feature: profile panel tabs, email stars/labels/attachments, template body editor and preview, domain scan history, call agents and campaigns, conversation message threads, booking links, inbound routing, follow-up automation rules, research assistant box, usage by model. These are listed per page in the checklist and were not faked.
+
+
+## Input and speed fixes (this pass)
+
+### What was fixed
+- **Copy, cut, paste, select all** now work in every text input on the browser build. Cause: `window_clipboard` 0.5.1 has no web backend (it used a dummy that always failed), and winit stops the default of every key, so the browser never sends a paste event. Fix: a patched copy in `vendor/window_clipboard` (added with `[patch.crates-io]`) with `src/platform/web.rs`: a text buffer, `navigator.clipboard.writeText` on copy, and a capture-phase Ctrl/Cmd+V listener that reads `navigator.clipboard.readText` into the buffer and then replays the key press (Control key down, V down, V up, Control up) so Iced finds the text. Only Rust and generated wasm-bindgen code. `navigator.clipboard` is called through `js_sys::Reflect`, because the typed `Clipboard` of web-sys needs an unstable compiler flag.
+- **Tab / Shift+Tab** move between inputs (`event::listen_with` subscription in both bundles). **Escape** closes the dialog, the filter drawer or the open drawer, also while an input has focus (an input captures Escape, so the plain keyboard listener never saw it). **Enter** submits search boxes, the login form and the record and task forms. Clicking the dark backdrop closes the drawer or dialog and no longer clicks the page behind it.
+- **Show / Hide** button on every secret field (login, create company, accept invite, Settings Profile current and new password, secret integration credentials) through one helper (`ui::secret_row`). The state is cleared when the page, the tab or the dialog changes.
+- **Rendering glitch** (dimmed or black pieces of the Add person drawer and the Import dialog after typing or scrolling): the blurred shadows were removed (drawer 40, dialog 50, dropdown 32; now blur 0), but the glitch stayed. Cause found by testing: the partial-redraw logic of the tiny-skia surface on the browser build. `vendor/iced_tiny_skia` is a patched copy that always redraws the whole surface on wasm. After this the Add person drawer, Filter drawer, Import dialog (all steps) and Settings screens drew correctly in the browser.
+- Build: `[profile.release]` (opt-level 3, fat LTO, codegen-units 1, panic abort); `scripts/build_wasm.sh` uses `wasm-opt -O3`.
+
+### What was measured (headless Chrome, software renderer, 521 people, 1440x900)
+`scripts/perf.py` times the canvas repaints. "first paint" = median time from the input event to the next repaint; "busy" = main-thread long-task time in the scenario. Before = the build committed before this pass; after = the final release build. One run each, on a busy Windows laptop: expect about +-30% noise.
+
+| Scenario | Before first / busy (ms) | After first / busy (ms) |
+|---|---|---|
+| Open People (521 rows) | 296 / 348 | 174 / 372 |
+| Open Tasks | 147 / 305 | 176 / 214 |
+| Type 6 characters in the search box | 73 / 474 | 129 / 951 |
+| Open Add person drawer | 611 / 591 | 188 / 176 |
+| Close drawer with Escape | (no Escape) | 130 / 115 |
+| Open Import dialog | 852 / 834 | 163 / 142 |
+| Choose a 477-row CSV (mapping step) | 839 / 835 | 138 / 294 |
+| Import "Check file" on 477 rows | not measured | 178 / 322 |
+| Scroll the table, 10 wheel steps | 656 / 2634 | 109 / 556 |
+| 30 mouse moves over rows | not measured | 1 repaint / 110 |
+
+Honest reading: drawers, dialogs, Import and table scrolling are 3 to 5 times faster. Typing in the search box is slower (about 120 ms per character against 60 ms) and opening a page is not clearly different, because every repaint now redraws the whole surface. A function-level profile (Chrome profiler, names kept) showed no single hot spot: time is spread over tiny-skia drawing, plus about 20 ms per frame to copy the whole pixel buffer to the canvas.
+- Import preview: the code already shows only the first sample row and the first 10 issues, so no change was needed. 477 rows check in about 0.2 s.
+- Not done: a smarter fix that keeps partial redraws except when a drawer or dialog is open (would bring typing back to about 60 ms). `wasm-opt` is not installed here, so the `-O3` step and its effect were not run or measured. The shadow change alone was not measured on its own.
+
+### Tested in a real browser (Playwright, screenshots read)
+Login form: typing, Tab, Shift+Tab, Show/Hide, select all + copy (clipboard read back), cut, paste. Add person drawer: typing, Tab order through four fields, paste into a field, Escape. Filter drawer and Import dialog: Escape. Backdrop click. Settings Profile: Tab order through five fields, Show/Hide on both password fields, hidden again after a tab switch. Scripts: `scripts/test_input.py`, `scripts/perf.py`, `scripts/seed_bulk.py` (521 people and a 477-row CSV).
+
+### Not verified
+Mac (Cmd+C/V) and other browsers than Chrome; Chrome asks the user for clipboard permission on paste outside the test harness (the test pre-granted it; if refused, paste uses the last text copied inside the app); Enter submitting the record drawers; the secret field in the integration Connect dialog (built with the same helper, not opened); Show/Hide on Create company and Accept invite (same code as Sign in, not opened); Tab order in every dialog and drawer (checked in four screens only); the 768 and 390 px layouts after the shadow change; the touch keyboard.

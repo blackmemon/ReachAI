@@ -419,7 +419,11 @@ pub fn chip_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     move |th, _| {
         let p = pal(th);
         button::Style {
-            background: if on { Some(Background::Color(p.pri)) } else { None },
+            background: if on {
+                Some(Background::Color(p.pri))
+            } else {
+                None
+            },
             text_color: if on { p.prf } else { p.fg },
             border: Border {
                 color: if on { Color::TRANSPARENT } else { p.bd },
@@ -482,9 +486,10 @@ pub fn drawer_s(th: &Theme) -> container::Style {
             radius: border::radius(0),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.4 } else { 0.14 }),
-            offset: Vector::new(-10.0, 0.0),
-            blur_radius: 40.0,
+            // no blur: the software renderer is very slow with large blurred shadows
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.12 }),
+            offset: Vector::new(-2.0, 0.0),
+            blur_radius: 0.0,
         },
         text_color: None,
         snap: true,
@@ -500,9 +505,9 @@ pub fn modal_s(th: &Theme) -> container::Style {
             radius: border::radius(14),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.5 } else { 0.22 }),
-            offset: Vector::new(0.0, 20.0),
-            blur_radius: 50.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.4 } else { 0.16 }),
+            offset: Vector::new(0.0, 3.0),
+            blur_radius: 0.0,
         },
         text_color: None,
         snap: true,
@@ -620,7 +625,11 @@ pub fn initials(name: &str) -> String {
 /// Initials of the signed-in user: a one-word name gives its first two letters ("Memon" = "ME").
 pub fn user_initials(name: &str) -> String {
     if name.split_whitespace().count() == 1 {
-        name.trim().chars().take(2).collect::<String>().to_uppercase()
+        name.trim()
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_uppercase()
     } else {
         initials(name)
     }
@@ -685,6 +694,29 @@ pub fn input<'a, M: Clone + 'a>(ph: &str, v: &str) -> text_input::TextInput<'a, 
         .font(font(Weight::Normal))
         .style(input_style)
 }
+/// A secret field with a Show / Hide button next to it (one look for every secret field).
+/// `show` is the revealed state; `toggle` is the message the button sends.
+pub fn secret_row<'a, M: Clone + 'a>(
+    p: P,
+    input: text_input::TextInput<'a, M>,
+    show: bool,
+    toggle: M,
+) -> Element<'a, M> {
+    iced::widget::row![
+        input.secure(!show),
+        btn(
+            p,
+            K::Out,
+            if show { "Hide" } else { "Show" },
+            Some("eye"),
+            true
+        )
+        .on_press(toggle)
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
 pub fn pick_style(th: &Theme, st: pick_list::Status) -> pick_list::Style {
     let p = pal(th);
     let focus = matches!(st, pick_list::Status::Opened { .. });
@@ -713,9 +745,9 @@ pub fn menu_style(th: &Theme) -> iced::overlay::menu::Style {
         selected_text_color: p.fg,
         selected_background: Background::Color(p.mutc),
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 0.0,
         },
     }
 }

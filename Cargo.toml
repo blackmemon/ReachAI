@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/window_clipboard", "vendor/iced_tiny_skia"]
 members = ["configs", "database", "shared", "backend", "gateway", "query_engine", "cli", "frontend", "tests"]
 
 [workspace.package]
@@ -20,3 +21,15 @@ tracing = "0.1"
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Browser clipboard: window_clipboard 0.5.1 has no web backend, so a patched copy is used.
+[patch.crates-io]
+window_clipboard = { path = "vendor/window_clipboard" }
+# Browser drawing: tiny-skia partial redraws glitched, so a patched copy always redraws everything.
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

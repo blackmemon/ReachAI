@@ -33,6 +33,7 @@ struct State {
     error: String,
     busy: bool,
     cookie_ok: bool,
+    show_pw: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,8 @@ enum Msg {
     Show(u8),
     Theme,
     CookieOk,
+    TabKey(bool),
+    ShowPw,
 }
 
 pub fn run() -> iced::Result {
@@ -56,13 +59,26 @@ pub fn run() -> iced::Result {
     console_error_panic_hook::set_once();
     (iced::application(boot, update, view)
         .title("ReachAI")
-        .theme(|s: &State| theme::theme(s.dark)))
+        .theme(|s: &State| theme::theme(s.dark))
+        .subscription(subscription))
     .font(theme::REGULAR)
     .font(theme::MEDIUM)
     .font(theme::SEMIBOLD)
     .font(theme::MONO)
     .default_font(theme::GEIST)
     .run()
+}
+
+fn subscription(_s: &State) -> iced::Subscription<Msg> {
+    // listen_with sees the key even when a focused text input captured it (an input captures Escape)
+    iced::event::listen_with(|ev, _status, _window| match ev {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
+            modifiers,
+            ..
+        }) => Some(Msg::TabKey(modifiers.shift())),
+        _ => None,
+    })
 }
 
 fn boot() -> (State, Task<Msg>) {
@@ -86,6 +102,7 @@ fn boot() -> (State, Task<Msg>) {
         error: String::new(),
         busy: false,
         cookie_ok: platform::get_pref("cookies").is_some(),
+        show_pw: false,
     };
     // Already signed in? Go straight to the app.
     (
@@ -96,7 +113,9 @@ fn boot() -> (State, Task<Msg>) {
 
 fn update(s: &mut State, m: Msg) -> Task<Msg> {
     match m {
+        Msg::ShowPw => s.show_pw = !s.show_pw,
         Msg::Tab(t) => {
+            s.show_pw = false;
             s.tab = t;
             s.error.clear();
         }
@@ -144,6 +163,13 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::Theme => {
             s.dark = !s.dark;
             theme::save_dark(s.dark);
+        }
+        Msg::TabKey(back) => {
+            return if back {
+                iced::widget::operation::focus_previous()
+            } else {
+                iced::widget::operation::focus_next()
+            };
         }
         Msg::CookieOk => {
             s.cookie_ok = true;
@@ -234,7 +260,15 @@ fn home(s: &State) -> Element<'_, Msg> {
     if s.tab == 2 {
         f = f.push(inp("Invite code", &s.code, Msg::Code, false));
     }
-    f = f.push(inp("Password", &s.password, Msg::Password, true));
+    f = f.push(ui::secret_row(
+        ui::pal_of(s.dark),
+        text_input("Password", &s.password)
+            .on_input(Msg::Password)
+            .on_submit(Msg::Submit)
+            .padding(10),
+        s.show_pw,
+        Msg::ShowPw,
+    ));
     if !s.error.is_empty() {
         f = f.push(text(s.error.clone()).color(theme::DARK.danger));
     }
