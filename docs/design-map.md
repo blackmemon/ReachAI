@@ -118,13 +118,42 @@ Reference screenshots: `docs/design-referrence/shots/<page>.png`. App screenshot
 | Domain Health | domains.png | partly | List matches. Checker and History tabs not built. |
 | Meetings | meetings-calendar.png | partly | Sunday-first grid, month header, chips, side cards, Add Meeting in header, 6 tabs. Booking links, Routing, Analytics, Integrations are placeholders. Narrow layout of the grid is still cramped at 390 px. |
 | Follow-ups | follow-ups-all-follow-ups.png | partly | 8 KPI cards, two banners, 5 tabs, table. Automation Rules and Analytics are placeholders. |
-| Contracts | contracts.png | partly | 7 compact KPI cards, table. Money KPI cards and detail tabs not built. |
+| Contracts | contracts.png | partly | 7 compact KPI cards, table. Offer sent badge is now orange. Money KPI cards and detail tabs not built. |
 | Research | research-reachai.png | partly | Tab pill fixed. Research assistant box, View Prompt and Compare not built; KPI cards differ in content. |
-| Emails | emails.png | not matched | Folder list (Inbox, Starred, Sent, Archive, Spam, Trash, Bounced, Labels) and select-all/search row differ; the app uses status folders. |
-| Calls, Conversations | calls.png, conversations.png | not matched | Need data the app does not store (live calls, threads). |
+| Emails | emails.png, app-emails.png, app-emails-sent.png | partly | Folders now follow the reference (Inbox, Starred / Flagged, Sent, Scheduled, Drafts, Archive, Spam / Junk, Trash / Bin, Bounced, People), folder title row, wide search, empty-state text. Sent = Sent + Replied, Drafts = Draft, Bounced = Failed; the rest are empty. Phone width: folders become a chip row (app-emails-390.png). Labels, folder counts, select-all, stars and Signatures are not built. |
+| Calls | calls-calls-list.png, app-calls.png, app-calls-ai-agents.png | partly | Four tabs like the reference (Calls list, AI agents, AI campaigns, Call log). AI agents and AI campaigns are empty-state cards without New buttons (no data). The Calls list still shows call records with outcome chips; the reference shows a people-with-phone table. |
+| Conversations | conversations.png, app-conversations.png | partly | Email banner added, pill filter chips (channel). Reference chips (Unread, Groups, Starred, Communities), message previews, unread counts, pin/archive icons are not built. |
 | Settings | settings.png | partly | Side nav sized to 32 px items. Company Details form fields differ (reference has description, products, audience, size, model, markets). Other tabs not compared one by one. |
 | Help | help.png | not rechecked | |
 
 Not done: drawers, dialogs and detail views were not compared screenshot by screenshot; 768/390 widths were not checked on every page.
 
 Tests: `cargo test --workspace` against a non-superuser database: all test binaries pass.
+
+
+## Run notes (this pass)
+
+- Browser used: headless Playwright (Python, Chromium) from the shell, `scripts/shoot_all.py` and `scripts/shoot_app.py`. The Playwright MCP server failed to connect (timed out after 30 s) and the VS Code browser was not tried because the shell script worked first time.
+- Reference screenshots: the 86 files already in `shots/` were reused, not re-captured. The reference path in the task (`/var/home/memon/...`) does not exist on this Windows machine; the file is `docs/design-referrence/ReachAI.html`.
+- demo user (local only): `demo@example.com` / `demo-pass-12345` (company "Demo Co"; the scripts read this line). Seed: `python scripts/seed_demo.py` (safe to run twice, checked).
+- Local database: the PostgreSQL on port 5432 needs a password that is not in the repo, so a private throwaway cluster was started on port 5433 (`reachai` role, databases `reachai` and `reachai_test`). Nothing was changed in the existing server.
+- Pages re-checked with screenshots this pass: Dashboard, Emails (dark, light, 390 px, Sent folder), Calls (list, AI agents), Conversations, Contracts, Tasks, Research (compared only). Other pages were not re-compared in this pass: see the status column above, it is carried over from the earlier pass and is not re-verified.
+
+## Decisions
+
+- Emails opens on the Inbox folder, which is empty, as in the reference. Saved emails are under Sent, Scheduled, Drafts and Bounced.
+- Missing features are shown as empty states with no action button, never as working-looking controls.
+- Status names (Open / In progress / Done) stay as in the database; tests depend on them.
+- Demo dates are stored as text (tasks "Due" shows 2026-12-07, the reference shows "Dec 3"); this is a data format difference, not changed.
+
+## Not built, no data
+
+- Emails: labels and the add-label field, folder counts, stars, select-all and bulk actions, signatures, received mail (Inbox, Archive, Spam, Trash have no source).
+- Calls: AI agents (New agent), AI campaigns (New campaign), calling hours, call type / call status / last called / next call columns, a people-with-phone Calls list, live and incoming call cards.
+- Conversations: message threads, previews, unread counts, pin, archive, groups, communities, starred messages, disappearing messages.
+- Contracts: Total contract value, Earnings (net), Pending payments, Released payments cards; Work and Payments detail tabs beyond milestones.
+- Sequences: "Create a sequence with AI" card, A/B tests tab, Analytics tab.
+- Domain Health: Checker and History tabs, compare view.
+- Research: Research assistant card (View Prompt, prompt box, Research button, example chips), Companies/Contacts/Lists switch with dropdown filters.
+- Meetings: Booking links, Inbound routing, Analytics, Integrations tabs; Follow-ups: Automation Rules and Analytics tabs; Templates: body editor and preview.
+- Not compared one by one in this pass: Settings tabs, drawers, dialogs, 768/390 px on all pages except Emails, Calls (768), Conversations (768), Dashboard, People, Tasks, Meetings, Follow-ups.

@@ -414,6 +414,24 @@ pub fn seg_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// Pill filter chip (Conversations): accent fill when on, outlined when off.
+pub fn chip_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |th, _| {
+        let p = pal(th);
+        button::Style {
+            background: if on { Some(Background::Color(p.pri)) } else { None },
+            text_color: if on { p.prf } else { p.fg },
+            border: Border {
+                color: if on { Color::TRANSPARENT } else { p.bd },
+                width: 1.0,
+                radius: border::radius(999),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 // ---------- containers ----------
 pub fn card_s(th: &Theme) -> container::Style {
     let p = pal(th);
@@ -547,7 +565,8 @@ pub fn status_kind(v: &str) -> BK {
         "active" | "connected" | "done" | "paid" | "won" | "completed" | "sent" | "scheduled"
         | "replied" | "success" | "verified" | "pass" | "good" | "approved" | "signed" => BK::Ok,
         "pending" | "open" | "in progress" | "draft" | "paused" | "waiting" | "queued"
-        | "partial" | "fair" | "warm" | "monitoring" | "weak" | "awaiting payment" => BK::Warn,
+        | "partial" | "fair" | "warm" | "monitoring" | "weak" | "awaiting payment"
+        | "offer sent" => BK::Warn,
         "failed" | "bounced" | "lost" | "overdue" | "error" | "invalid" | "missing" | "poor"
         | "cancelled" | "do not contact" | "blocked" => BK::Bad,
         "high" => BK::Bad,

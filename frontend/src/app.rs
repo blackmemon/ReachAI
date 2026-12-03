@@ -608,6 +608,13 @@ fn go_inner(s: &mut State, page: String) -> Task<Msg> {
                     op: "eq".into(),
                     value: if page == "lists" { "Contacts" } else { "People" }.into(),
                 }]
+            } else if page == "emails" {
+                // Emails opens on the Inbox folder (no received mail is stored, so it is empty).
+                vec![Filter {
+                    col: "status".into(),
+                    op: "eq".into(),
+                    value: "-inbox".into(),
+                }]
             } else {
                 vec![]
             };
@@ -852,9 +859,10 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::QuickFilter(c, v) => {
             s.tbl.q.filters.clear();
             if !v.is_empty() {
+                let op = if v.contains(',') { "in" } else { "eq" };
                 s.tbl.q.filters.push(Filter {
                     col: c,
-                    op: "eq".into(),
+                    op: op.into(),
                     value: v,
                 });
             }

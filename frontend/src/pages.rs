@@ -567,16 +567,47 @@ fn emails(s: &State, p: ui::P) -> El<'_> {
         );
         folders = folders.push(Space::new().height(10));
     }
-    let mut names: Vec<(String, String, &str)> = vec![("All mail".into(), String::new(), "mail")];
-    for (o, ic) in [
-        ("Draft", "file"),
-        ("Scheduled", "clock"),
-        ("Sent", "send"),
-        ("Replied", "chat"),
-        ("Failed", "alert"),
-    ] {
-        names.push((o.into(), o.into(), ic));
-    }
+    // Folders follow the artifact. Only Sent, Scheduled, Drafts and Bounced have data (status of a saved email);
+    // the others stay empty because received mail is not read from a mailbox.
+    let names: Vec<(String, String, &str)> = vec![
+        ("Inbox".into(), "-inbox".into(), "inbox"),
+        ("Starred / Flagged".into(), "-starred".into(), "star"),
+        ("Sent".into(), "Sent,Replied".into(), "send"),
+        ("Scheduled".into(), "Scheduled".into(), "clock"),
+        ("Drafts".into(), "Draft".into(), "file"),
+        ("Archive".into(), "-archive".into(), "folder"),
+        ("Spam / Junk".into(), "-spam".into(), "alert"),
+        ("Trash / Bin".into(), "-trash".into(), "trash"),
+        ("Bounced".into(), "Failed".into(), "x"),
+    ];
+    let folder_name = names
+        .iter()
+        .find(|(_, v, _)| *v == cur)
+        .map(|(l, _, _)| l.clone())
+        .unwrap_or_else(|| "Inbox".into());
+    let cur = if cur.is_empty() { "-inbox".to_string() } else { cur };
+    // Phone width: the folders become a row of chips above the list.
+    let phone_left: Option<El> = phone().then(|| {
+        let mut chips = row![].spacing(6);
+        for (label, val, _) in &names {
+            chips = chips.push(
+                button(ui::tm(label.clone(), 12.0))
+                    .padding([4, 10])
+                    .style(ui::chip_style(cur == *val))
+                    .on_press(Msg::QuickFilter("status".into(), val.clone())),
+            );
+        }
+        let mut top = row![].spacing(8).align_y(Center);
+        if can(s, "emails", "create") {
+            top = top.push(
+                ui::btn(p, ui::K::Pri, "Compose", Some("plus"), true).on_press(Msg::New),
+            );
+        }
+        top = top.push(scrollable(chips).direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(0).scroller_width(0),
+        )));
+        container(top).padding(12).into()
+    });
     for (label, val, ic) in names {
         let on = cur == val;
         folders = folders.push(
@@ -594,15 +625,27 @@ fn emails(s: &State, p: ui::P) -> El<'_> {
             .on_press(Msg::QuickFilter("status".into(), val)),
         );
     }
+    folders = folders.push(Space::new().height(10));
+    folders = folders.push(
+        button(
+            row![ui::icon("user", 16.0, p.mfg), ui::tm("People", 14.0)]
+                .spacing(10)
+                .align_y(Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(ui::nav_style(false))
+        .on_press(Msg::Go("people".into())),
+    );
     let left = container(folders)
         .padding(12)
-        .width(if phone() { 150 } else { 220 });
+        .width(if phone() { 150 } else { 200 });
 
     // list pane
     let search = container(
         row![
             ui::icon("search", 16.0, p.mfg),
-            ui::input("Search mail...", &s.tbl.search)
+            ui::input("Search by name, email, subject or words in the message", &s.tbl.search)
                 .on_input(Msg::Search)
                 .on_submit(Msg::RunSearch)
                 .style(|th, st| {
@@ -627,10 +670,20 @@ fn emails(s: &State, p: ui::P) -> El<'_> {
         ui::btn(p, ui::K::Out, "Email setup", Some("cog"), true)
             .on_press(Msg::Go("settings".into())),
     );
-    let mut list = column![container(bar).padding(12), ui::hline(|p| p.bd)];
+    let mut list = column![
+        container(bar).padding(12),
+        ui::hline(|p| p.bd),
+        container(ui::tb(folder_name.clone(), 14.0).color(p.fg)).padding([12, 16]),
+        ui::hline(|p| p.bd)
+    ];
     let rs = rows_of_tbl(s);
     if rs.is_empty() && s.tbl.data.is_some() {
-        list = list.push(empty_note(p, "Your inbox is empty."));
+        let tail = if folder_name == "Inbox" {
+            " Received email appears here once an email provider is connected."
+        } else {
+            ""
+        };
+        list = list.push(empty_note(p, &format!("Your {folder_name} is empty.{tail}")));
     }
     for r in rs {
         let st = fv(r, "status");
@@ -673,8 +726,10 @@ fn emails(s: &State, p: ui::P) -> El<'_> {
             .width(Length::Fill)
             .into(),
     };
-    let body =
-        card(row![left, ui::vline(|p| p.bd, Length::Fill), right].height(Length::Fixed(620.0)));
+    let body = match phone_left {
+        Some(pl) => card(column![pl, ui::hline(|p| p.bd), right].height(Length::Fixed(620.0))),
+        None => card(row![left, ui::vline(|p| p.bd, Length::Fill), right].height(Length::Fixed(620.0))),
+    };
     with_banner(s, &["email"], body)
 }
 
@@ -820,8 +875,33 @@ fn domains(s: &State, p: ui::P) -> El<'_> {
 // ---------------------------------------------------------------- calls
 
 fn calls(s: &State, p: ui::P) -> El<'_> {
-    let names = ["Calls list", "Call log"];
+    let names = ["Calls list", "AI agents", "AI campaigns", "Call log"];
     let body: El = if s.ptab == 1 {
+        // No AI agent records exist in the app yet, so there is no "New agent" button.
+        card(column![
+            head(p, "AI voice agents", "", vec![]),
+            container(ui::muted(
+                p,
+                "No agents yet. An agent holds the voice, language, purpose, script and rules for AI calls.",
+                14.0
+            ))
+            .padding([0, 20])
+            .width(Length::Fill),
+            Space::new().height(16),
+            th_row(
+                p,
+                vec![
+                    ("Name", Length::FillPortion(2)),
+                    ("Voice", Length::FillPortion(2)),
+                    ("Language", Length::FillPortion(2)),
+                    ("Purpose", Length::FillPortion(3)),
+                    ("AI disclosure", Length::FillPortion(3)),
+                ]
+            ),
+        ])
+    } else if s.ptab == 2 {
+        card(container(ui::muted(p, "No AI calling campaigns yet.", 14.0)).padding(20))
+    } else if s.ptab == 3 {
         let mut c = column![head(p, "Call log", &format!("{} calls", total(s)), vec![])];
         c = c.push(ui::hline(|p| p.bd));
         let mut hd = row![
@@ -916,7 +996,7 @@ fn conversations(s: &State, p: ui::P) -> El<'_> {
         if let Some(r) = open {
             c = c.push(conversation_detail(s, r, p));
         }
-        return c.into();
+        return with_banner(s, &["email"], c.into());
     }
     // chat view: left list, right pane
     let search = container(
@@ -955,8 +1035,8 @@ fn conversations(s: &State, p: ui::P) -> El<'_> {
     ] {
         chips = chips.push(
             button(ui::tm(l, 12.0))
-                .padding([2, 10])
-                .style(ui::seg_style(cur == v))
+                .padding([3, 10])
+                .style(ui::chip_style(cur == v))
                 .on_press(Msg::QuickFilter("channel".into(), v.into())),
         );
     }
@@ -1023,9 +1103,13 @@ fn conversations(s: &State, p: ui::P) -> El<'_> {
     } else {
         row![left, ui::vline(|p| p.bd, Length::Fill), pane].into()
     };
-    column![toggle, card(container(inner).height(Length::Fixed(620.0)))]
-        .spacing(12)
-        .into()
+    with_banner(
+        s,
+        &["email"],
+        column![toggle, card(container(inner).height(Length::Fixed(620.0)))]
+            .spacing(12)
+            .into(),
+    )
 }
 
 fn conversation_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
