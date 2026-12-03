@@ -729,6 +729,20 @@ async fn static_file(app: &App, rq: &Rq) -> Resp {
     }
     let protected = rq.segs.first().map(|s| s == "app").unwrap_or(false);
     if protected && auth(app, rq).await.is_err() {
+        // a person who opens the app address without being signed in goes to the sign-in page
+        let html = rq
+            .headers
+            .get("accept")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/html"))
+            .unwrap_or(false);
+        if html {
+            let mut r = Response::new(Full::new(Bytes::new()));
+            *r.status_mut() = StatusCode::FOUND;
+            r.headers_mut()
+                .insert("location", HeaderValue::from_static("/"));
+            return r;
+        }
         return err_resp(AppError::Unauthorized);
     }
     let rel: Vec<&str> = if protected {

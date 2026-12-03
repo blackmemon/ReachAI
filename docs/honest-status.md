@@ -174,3 +174,23 @@ Case: click People in the sidebar, 1440x900, 530 people in the database, fresh b
 | Previous commit (c1821f8) | 46 ms, 36 to 75 ms | 151 ms, 141 to 180 ms |
 
 Result: not slower. The first repaint is the same within noise (46 vs 47 to 51 ms); the last repaint is faster (about 125 ms vs 151 ms). The earlier "47% slower" reading came from a harness that timed a button press instead of the page open. Nothing was changed for speed.
+
+## Final check (Batch 5): speed, 15 runs per case (2026-12-03)
+
+Headless Chrome with a software renderer, 1440x900, 530 people, release server and release bundle with wasm-opt, `scripts/perf.py` with `RUNS=15`. "first" = median ms from the input event to the next repaint, with the range over the 15 runs. The previous build (commit 53f7e2e) was measured the same way on the same machine, one after the other.
+
+| Case | Previous build, median (range) | This build, median (range) | Change |
+|---|---|---|---|
+| Open People page | 31 (16 to 55) | 39 (20 to 60) | +26%, ranges overlap |
+| Type 6 characters in search | 37 (27 to 42) | 33 (20 to 41) | -11% |
+| Open Add person drawer | 70 (43 to 89) | 78 (60 to 98) | +11% |
+| Open Import dialog | 69 (41 to 87) | 79 (62 to 97) | +14% |
+| Scroll the table, 10 steps | 42 (24 to 60) | 48 (33 to 63) | +14% |
+
+The page-open case was above the 20% limit in this script, so it was measured again with a fresh browser for each run (`scripts/perf_open.py`, 15 runs): previous build 55 ms (42 to 80), this build 51 ms (34 to 85). Same within noise, so no cause was searched or fixed. The other four cases are inside 20%. The machine noise is large (the ranges are 40 ms wide), so differences of 10 to 15% are not meaningful.
+
+## Final check: what was and was not run
+
+- Keyboard and clipboard in a real Chromium: People search box (type, select all, copy, cut, paste, Tab), Settings Company Details (Tab, Shift+Tab across three inputs, select all, copy), New contract drawer (typing, Tab, Shift+Tab, Escape closed it). Copy, cut and paste go through the browser clipboard. Not verified: Safari, Firefox, Edge, any Mac or phone keyboard, and the system keyboard shortcuts with other layouts.
+- Import and export from the command line: `reachai export people` as CSV and as XLSX (2 rows each), `reachai import people` check-only with the XLSX and with the 477-row CSV (477 new, 0 failed). The import and export dialogs in the app were not clicked through again in this pass; the test suite covers the server side of both.
+- `cargo fmt` clean. `cargo clippy --workspace --all-targets`: no errors, about 25 warnings (6 useless conversions, 9 complex types, 2 many-argument functions and similar). They were not fixed in this pass.

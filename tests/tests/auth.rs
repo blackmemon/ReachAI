@@ -236,6 +236,20 @@ async fn unauthenticated_requests_are_refused_and_headers_are_set() {
             .status(),
         401
     );
+    // a browser (asks for HTML) that is not signed in is sent to the sign-in page instead of seeing an error
+    let r = h
+        .http
+        .get(format!("{}/app/", h.base))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        302,
+        "a browser visit of /app/ without a session is sent on"
+    );
+    assert_eq!(r.headers()["location"], "/");
     assert_eq!(
         h.http
             .get(format!("{}/..%2f..%2fetc/passwd", h.base))

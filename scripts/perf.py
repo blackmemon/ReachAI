@@ -72,8 +72,9 @@ with sync_playwright() as p:
     b.close()
 out = {}
 for n, s in samples.items():
-    out[n] = {"first_ms_median": round(statistics.median(s["first"])) if s["first"] else None,
+    out[n] = {"first_ms_min": round(min(s["first"])) if s["first"] else None, "first_ms_max": round(max(s["first"])) if s["first"] else None,
+              "first_ms_median": round(statistics.median(s["first"])) if s["first"] else None,
               "settled_ms_median": round(statistics.median(s["settled"])) if s["settled"] else None,
               "busy_ms_median": round(statistics.median(s["busy"])), "runs": len(s["busy"])}
-    print(f"{n:28s} first {out[n]['first_ms_median']}  settled {out[n]['settled_ms_median']}  busy {out[n]['busy_ms_median']}  (n={out[n]['runs']})")
+    print(f"{n:28s} first {out[n]['first_ms_median']} (range {out[n]['first_ms_min']} to {out[n]['first_ms_max']})  settled {out[n]['settled_ms_median']}  busy {out[n]['busy_ms_median']}  (n={out[n]['runs']})")
 json.dump(out, open(os.path.join(HERE, f"_perf_{LABEL}.json"), "w"), indent=1)
