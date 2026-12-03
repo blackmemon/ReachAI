@@ -165,14 +165,14 @@ pub const RESOURCES: &[Resource] = &[
         cols: cols![
             c("name", "Name", Text, true),
             c("company", "Company", Text, false),
-            c("industry", "Industry", Text, false),
             c("job_title", "Job Title", Text, false),
             c("phone_number", "Phone Number", Phone, false),
             c("email", "Email", Email, false),
             c("links", "Links", Text, false),
             c("website", "Website", Url, false),
             c("location", "Location", Text, false),
-            s("status", "Status", PERSON_ST, false)
+            s("status", "Status", PERSON_ST, false),
+            x("industry", "Industry", Text)
         ],
     },
     Resource {

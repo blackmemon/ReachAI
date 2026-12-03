@@ -100,38 +100,31 @@ This file has two parts. Part 1 is the design note for every page, tab, drawer a
 - Profile panel for People/Companies.
 - Modal dialogs (centre, scrim): export, import, integration connect, delete confirm, list dialogs, task dialogs, contract dialogs, settings dialogs.
 
-## Part 2. Comparison checklist
+## Part 2. Comparison checklist (fresh run, Dec 2026)
 
-How it was checked: each page of this app was opened in a browser at 1440 px (light and dark) and compared with the same page of the artifact; the narrow layout was checked on the Dashboard at 600 px. "Matches" means the layout (structure, order of parts, controls) is the same as the page note. "Partly" means the layout is the same but some content cannot be shown because this version stores no such data. Nothing was faked to close a gap.
+Reference screenshots: `docs/design-referrence/shots/<page>.png`. App screenshots: `docs/design-referrence/shots/app-<page>.png` (1440x900). 768 and 390 px were checked only for People, Meetings and the login page.
 
-| Page | Matches | What differs |
-|---|---|---|
-| Dashboard | Yes | Shows People, Emails, Conversations, Contracts and the Tasks and Follow-ups lists. No breadcrumb. |
-| Tasks | Partly | Count chips work as filters. The artifact also has Type, Contact, Company and Created by columns, and a reschedule dialog and automation rules; this version stores only Task, Due, Owner, Priority, Status. Status names are Open, In progress, Done (not Pending, Completed, Overdue). |
-| People | Partly | Table, Actions column, Filter drawer, Import, Export, add/edit drawer match. The profile panel with tabs (Emails, Calls, Meetings, ...) is not built: a record opens in the edit drawer with its actions. |
-| Companies | Partly | Same as People, with square logo tiles. Same profile-panel gap. |
-| Lists | Partly | Tabs are quick filters (All, People lists, Companies lists). List detail shows the details only; adding members, sharing and CSV upload to a list are not built (no such data). |
-| Enrichment | Partly | Own row layout with Edit. The "Missing" chips are not shown because the app does not store which fields are missing. |
-| Emails | Partly | Folder column, list, search, reading pane and Compose match. Folders are the real statuses (Draft, Scheduled, Sent, Replied, Failed). Star, labels, attachments, reply/forward, bounced and spam folders are not built. |
-| Templates | Partly | List card matches. The template editor with Preview, HTML and Plain text is not built: a template here stores only name, category, usage, date and status (no subject or body). |
-| Sequences | Partly | Banners, list with count, detail with Builder (step timeline), Enrolled and Rules tabs match. "Create a sequence with AI", A/B tests, Analytics tab and Activity tab are not built. |
-| Domain Health | Partly | List with counts. The live domain scan, progress log, history compare are not built (the app checks SPF, DKIM and DMARC from the record's Check action). |
-| Calls | Partly | Banners, tabs Calls list and Call log match. AI agents, AI campaigns, incoming/live call cards are not built. |
-| Conversations | Partly | Chat-style split view and Table view toggle match. The message thread, pin, group, disappearing messages and communities are not built (no message data). |
-| Meetings | Partly | Add Meeting, banners, Calendar month grid with Previous/Today/Next, day panel, Upcoming list and Meetings table match. Booking links, Inbound routing, Analytics and Integrations tabs are not built. |
-| Follow-ups | Partly | Banner, 4 KPI cards (the artifact has 8), tabs, table with quick filters match. Automation Rules, Analytics, "After meetings" card are not built. |
-| Contracts | Partly | KPI cards (4 of 8), list, detail with step bar, Overview and Payments (milestones with provider payment pages) match. Work tab (hours), Feedback and History tabs are not built. |
-| Research | Partly | Tabs, KPI cards and result tables match. The research assistant text box, View Prompt and Compare are not built. |
-| All Campaigns, Schedule, Reports | Yes | Record-table layout, own columns. |
-| Settings: Company Details | Yes | Two-column form with Save and Discard. |
-| Settings: Users | Yes | Table with avatar, role, status, Switch off/on and an Add user card. |
-| Settings: AI Assistant | Yes | Provider card, response settings, default system prompt card with Save and Reset, chat card. The capabilities table is not built. |
-| Settings: AI Usage | Partly | Token cards and recent requests table. Usage by model and by feature are not built. |
-| Settings: Roles | Yes | Table with Create role. |
-| Settings: Permissions | Yes | One matrix card per role. |
-| Settings: Profile, Notifications, Data Grid, Help & Support | Partly | Profile (with password change), Notifications (checkbox list) and form cards match in layout. Photo upload and the Data Grid column tables are not built. |
-| Settings: Integrations | Yes | Table (Integration, Status, Provider, Details, Action) with Connect, Test, Reconnect, Configure, Disconnect dialogs. |
-| Help | Yes | Accordion of questions. |
-| Shared parts (sidebar, top bar, colours, fonts, buttons, badges, drawers) | Yes | Same on every page. |
+| Page | Reference screenshot | Status | What changed / what still differs |
+|---|---|---|---|
+| Dashboard | dashboard.png | done | Stat cards 100 px, mini lists with View all, shared shell sizes. |
+| People | people.png | done | Frozen name column, link columns, Industry column, Import/Add/Export/Filter row. Profile panel not built. |
+| Companies | companies.png | done | Reference column order, square tiles. |
+| Tasks | tasks.png | done (layout) | Chips, columns, tight layout. Status names stay Open/Done (tests depend on them). |
+| Lists | lists.png | done (layout) | People/Company lists pill, description sub-line. |
+| Enrichment | enrichment.png | done (layout) | Tabs, custom columns, Edit action. |
+| Templates | templates.png | done (layout) | Banner, sub text, "used in steps" suffix. |
+| Sequences | sequences.png | partly | List matches. AI card, A/B tests, Analytics tab not built. |
+| Campaigns, Schedule, Reports | own shots | done (layout) | Square tiles, note sub-line, Add button in top bar. |
+| Domain Health | domains.png | partly | List matches. Checker and History tabs not built. |
+| Meetings | meetings-calendar.png | partly | Sunday-first grid, month header, chips, side cards, Add Meeting in header, 6 tabs. Booking links, Routing, Analytics, Integrations are placeholders. Narrow layout of the grid is still cramped at 390 px. |
+| Follow-ups | follow-ups-all-follow-ups.png | partly | 8 KPI cards, two banners, 5 tabs, table. Automation Rules and Analytics are placeholders. |
+| Contracts | contracts.png | partly | 7 compact KPI cards, table. Money KPI cards and detail tabs not built. |
+| Research | research-reachai.png | partly | Tab pill fixed. Research assistant box, View Prompt and Compare not built; KPI cards differ in content. |
+| Emails | emails.png | not matched | Folder list (Inbox, Starred, Sent, Archive, Spam, Trash, Bounced, Labels) and select-all/search row differ; the app uses status folders. |
+| Calls, Conversations | calls.png, conversations.png | not matched | Need data the app does not store (live calls, threads). |
+| Settings | settings.png | partly | Side nav sized to 32 px items. Company Details form fields differ (reference has description, products, audience, size, model, markets). Other tabs not compared one by one. |
+| Help | help.png | not rechecked | |
 
-Every "No" found during the check was fixed (table header alignment, name column width, missing icons, duplicate Add meeting button, plain-looking Settings and sequence step screens). The remaining "Partly" rows are gaps in stored data or backend features, which this frontend-only change could not add.
+Not done: drawers, dialogs and detail views were not compared screenshot by screenshot; 768/390 widths were not checked on every page.
+
+Tests: `cargo test --workspace` against a non-superuser database: all test binaries pass.

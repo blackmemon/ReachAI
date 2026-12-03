@@ -243,6 +243,18 @@ pub fn page(s: &State) -> Option<El<'_>> {
             s,
             &TblOpts {
                 link_cols: vec!["company"],
+                cols: Some(vec![
+                    ("name", "Name"),
+                    ("company", "Company"),
+                    ("industry", "Industry"),
+                    ("job_title", "Job Title"),
+                    ("phone_number", "Phone Number"),
+                    ("email", "Email"),
+                    ("links", "Links"),
+                    ("website", "Website"),
+                    ("location", "Location"),
+                    ("status", "Status"),
+                ]),
                 ..Default::default()
             },
         ),
