@@ -22,7 +22,7 @@ with sync_playwright() as p:
             for st in steps:
                 n = 0
                 if ":" in st and st.split(":", 1)[0].isdigit(): n, st = int(st.split(":", 1)[0]), st.split(":", 1)[1]
-                if w == 390 and st in ("Contracts", "Research", "Schedule", "Reports", "All Campaigns"):
+                if w in (820, 390) and st in ("Contracts", "Research", "Schedule", "Reports", "All Campaigns", "Settings", "Help", "Companies", "People", "Tasks"):
                     f.locator("body").evaluate("e => e.scrollIntoView()"); box = f.locator("body").bounding_box(); pg.mouse.click(box["x"] + 25, box["y"] + 32); f.wait_for_timeout(500)   # phone: open the menu
                 try:
                     f.get_by_text(st, exact=True).nth(n).click(timeout=4000)

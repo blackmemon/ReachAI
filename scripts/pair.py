@@ -5,7 +5,7 @@ import sys, os
 from PIL import Image
 S = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "design-referrence", "shots")
 name, mode, w, out = sys.argv[1:5]; crop = len(sys.argv) > 5
-r = Image.open(os.path.join(S, f"ref-{name}-{mode}-{w}.png")).convert("RGB")
+r = Image.open(os.path.join(S, f"ref-{name}-{mode}-{820 if w == '768' else w}.png")).convert("RGB")
 a = Image.open(os.path.join(S, f"app-{name}-{mode}-{w}.png")).convert("RGB")
 def cut(im):
     if not crop: return im.crop((0, 0, im.width, min(im.height, 900)))
