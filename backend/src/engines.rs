@@ -327,10 +327,57 @@ impl App {
                 return bad("The monthly AI token limit has been reached. An Owner can raise it in Settings, AI Assistant.");
             }
         }
-        let system = self.prompt_get(ctx).await?["effective"]
+        let mut system = self.prompt_get(ctx).await?["effective"]
             .as_str()
             .unwrap_or("")
             .to_string();
+        // saved Company Details are context about the user's own business
+        let company = self.setting(ctx, "company").await.unwrap_or_default();
+        let details: Vec<String> = [
+            ("name", "Company name"),
+            ("website", "Website"),
+            ("industry", "Industry"),
+            ("description", "Description"),
+            ("products", "Products and services"),
+            ("audience", "Target audience"),
+            ("targetIndustries", "Target industries"),
+            ("size", "Company size"),
+            ("model", "Business model"),
+            ("markets", "Main markets"),
+            ("location", "Location"),
+            ("usp", "Unique selling points"),
+            ("advantages", "Competitive advantages"),
+        ]
+        .iter()
+        .filter_map(|(k, l)| {
+            let v = company
+                .get(*k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            (!v.is_empty()).then(|| format!("- {l}: {v}"))
+        })
+        .collect();
+        for (k, l) in [("tone", "Tone"), ("length", "Response length")] {
+            if let Some(v) = ai.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+                system.push_str(&format!(
+                    "
+{l}: {v}."
+                ));
+            }
+        }
+        if ai.get("useCompany").and_then(|v| v.as_bool()) != Some(false) && !details.is_empty() {
+            system.push_str(&format!(
+                "
+
+Company Details (saved by the user):
+{}",
+                details.join(
+                    "
+"
+                )
+            ));
+        }
         let mut tx = self.tx(ctx).await?;
         let hist: Vec<(String, String)> = sqlx::query_as("select role, content from (select role, content, at from chat_messages where user_id = $1 order by at desc limit 20) t order by at").bind(ctx.user).fetch_all(&mut *tx).await?;
         tx.commit().await?;

@@ -180,6 +180,9 @@ struct Settings {
     inv_code: String,
     new_role: String,
     pw_cur: String,
+    company_saved: bool,
+    perm_role: String,
+    grid_page: i64,
     pw_new: String,
 }
 
@@ -249,6 +252,8 @@ struct State {
 enum Msg {
     AuthTab(u8),
     ToggleTheme,
+    SetTheme(bool),
+    PermRole(String),
     ToggleSidebar,
     PTab(usize),
     Kpi(String, Result<Value, String>),
@@ -262,6 +267,8 @@ enum Msg {
     DashTasks(Result<Value, String>),
     DashFu(Result<Value, String>),
     IntBanner(Result<Value, String>),
+    CompanyLoaded(Result<Value, String>),
+    GridLoaded(Result<Value, String>),
     Act(String, Option<Value>),
     ActDone(Result<Value, String>),
     EnrolledDone(Result<Value, String>),
@@ -465,7 +472,7 @@ fn boot() -> (State, Task<Msg>) {
         cal_sel: None,
         conv_table: false,
         fopen: false,
-        faq: None,
+        faq: Some(0),
         cal_off: 0,
         dash_tasks: vec![],
         dash_fu: vec![],
@@ -579,7 +586,7 @@ fn go(s: &mut State, page: String) -> Task<Msg> {
     s.ptab = 0;
     s.edit_drawer = false;
     s.cal_sel = None;
-    s.faq = None;
+    s.faq = Some(0);
     s.fopen = false;
     s.cal_off = 0;
     let banner = if matches!(
@@ -701,7 +708,13 @@ fn go_inner(s: &mut State, page: String) -> Task<Msg> {
             ),
         ]),
         "settings" => {
-            s.set.tab = "company".into();
+            // a role without Settings access starts on its first allowed tab
+            s.set.tab = if can(s, "settings", "view") {
+                "company"
+            } else {
+                "profile"
+            }
+            .into();
             settings_load(s)
         }
         "help" => Task::none(),
@@ -710,7 +723,11 @@ fn go_inner(s: &mut State, page: String) -> Task<Msg> {
                 res: registry::RESEARCH_TABS[s.research_tab].1.into(),
                 q: ListQuery {
                     page: 1,
-                    page_size: 25,
+                    page_size: if s.set.grid_page > 0 {
+                        s.set.grid_page
+                    } else {
+                        25
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -744,7 +761,11 @@ fn go_inner(s: &mut State, page: String) -> Task<Msg> {
                 res: page,
                 q: ListQuery {
                     page: 1,
-                    page_size: 25,
+                    page_size: if s.set.grid_page > 0 {
+                        s.set.grid_page
+                    } else {
+                        25
+                    },
                     filters,
                     ..Default::default()
                 },
@@ -772,6 +793,14 @@ fn settings_load(s: &mut State) -> Task<Msg> {
                 Msg::ChatGot,
             ),
             call(s, "GET", "/api/settings/ai".into(), None, Msg::SetLoaded),
+            call(s, "GET", "/api/integrations".into(), None, Msg::IntBanner),
+            call(
+                s,
+                "GET",
+                "/api/settings/company".into(),
+                None,
+                Msg::CompanyLoaded,
+            ),
             call(s, "GET", "/api/assistant/prompt".into(), None, |r| {
                 Msg::PromptDone(r)
             }),
@@ -845,7 +874,10 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                     s.api.csrf = me.csrf.clone();
                     s.me = Some(me);
                     s.f.clear();
-                    return go(s, "dashboard".into());
+                    return Task::batch([
+                        go(s, "dashboard".into()),
+                        call(s, "GET", "/api/settings/grid".into(), None, Msg::GridLoaded),
+                    ]);
                 }
                 Err(_) => err(s, "The server answer was not understood.".into()),
             }
@@ -879,12 +911,21 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                     res: k.into(),
                     q: ListQuery {
                         page: 1,
-                        page_size: 25,
+                        page_size: if s.set.grid_page > 0 {
+                            s.set.grid_page
+                        } else {
+                            25
+                        },
                         ..Default::default()
                     },
                     ..Default::default()
                 };
                 return load_table(s);
+            }
+            if let Some(tab) = p.strip_prefix("settings:") {
+                let _ = go(s, "settings".into());
+                s.set.tab = tab.into();
+                return settings_load(s);
             }
             if let Some(i) = p
                 .strip_prefix("research:")
@@ -1032,7 +1073,11 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                         res: res.into(),
                         q: ListQuery {
                             page: 1,
-                            page_size: 25,
+                            page_size: if s.set.grid_page > 0 {
+                                s.set.grid_page
+                            } else {
+                                25
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -1080,7 +1125,29 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::DashTasks(Ok(v)) => s.dash_tasks = rows_of(&v),
         Msg::DashFu(Ok(v)) => s.dash_fu = rows_of(&v),
         Msg::DashTasks(Err(_)) | Msg::DashFu(Err(_)) | Msg::IntBanner(Err(_)) => {}
+        Msg::CompanyLoaded(Ok(v)) => {
+            s.set.company_saved = v
+                .as_object()
+                .map(|o| {
+                    o.values()
+                        .any(|x| x.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false))
+                })
+                .unwrap_or(false);
+        }
+        Msg::CompanyLoaded(Err(_)) | Msg::GridLoaded(Err(_)) => {}
+        Msg::GridLoaded(Ok(v)) => {
+            s.set.grid_page = v["pageSize"]
+                .as_str()
+                .and_then(|x| x.trim().parse::<i64>().ok())
+                .filter(|n| (5..=200).contains(n))
+                .unwrap_or(0);
+        }
         Msg::IntBanner(Ok(v)) => s.set.integ = v.as_array().cloned().unwrap_or_default(),
+        Msg::PermRole(r) => s.set.perm_role = r,
+        Msg::SetTheme(d) => {
+            s.dark = d;
+            theme::save_dark(d);
+        }
         Msg::ToggleTheme => {
             s.dark = !s.dark;
             theme::save_dark(s.dark);
@@ -1912,6 +1979,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         // ---- settings ----
         Msg::Tab(t) => {
             s.revealed.clear();
+            s.set.values.clear(); // each tab starts from what the server has, so values never leak between tabs
             s.set.tab = t;
             s.notice = None;
             return settings_load(s);
@@ -1925,6 +1993,16 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                     for (k, x) in o {
                         s.set.values.insert(k.clone(), sv(x));
                     }
+                }
+                if s.set.tab == "profile"
+                    && s.set
+                        .values
+                        .get("name")
+                        .map(|n| n.is_empty())
+                        .unwrap_or(true)
+                {
+                    let n = s.me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+                    s.set.values.insert("name".into(), n);
                 }
             }
         },
@@ -1956,7 +2034,18 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 Msg::SetSaved,
             );
         }
-        Msg::SetSaved(Ok(_)) => ok(s, "Settings saved."),
+        Msg::SetSaved(Ok(_)) => {
+            if s.set.tab == "grid" {
+                s.set.grid_page = s
+                    .set
+                    .values
+                    .get("pageSize")
+                    .and_then(|x| x.trim().parse::<i64>().ok())
+                    .filter(|n| (5..=200).contains(n))
+                    .unwrap_or(0);
+            }
+            ok(s, "Settings saved.")
+        }
         Msg::SetSaved(Err(e)) => err(s, e),
         Msg::PromptEdit(v) => s.set.prompt_text = v,
         Msg::PromptSave => {
@@ -2371,7 +2460,14 @@ fn view_inner(s: &State) -> El<'_> {
     let p = ui::pal_of(s.dark);
     let main: El = scrollable(
         container({
-            let head: El = if s.page == "meetings" && can(s, "meetings", "create") {
+            let head: El = if s.page == "meetings" && can(s, "meetings", "create") && phone() {
+                column![
+                    page_header(s, p),
+                    ui::btn(p, ui::K::Pri, "Add Meeting", Some("plus"), false).on_press(Msg::New)
+                ]
+                .spacing(8)
+                .into()
+            } else if s.page == "meetings" && can(s, "meetings", "create") {
                 row![
                     container(page_header(s, p)).width(Length::Fill),
                     ui::btn(p, ui::K::Pri, "Add Meeting", Some("plus"), false).on_press(Msg::New)
@@ -3404,7 +3500,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                     .on_press(Msg::QuickFilter(col.clone(), val.clone())),
             );
         }
-        if phone() {
+        if narrow() {
             scrollable(cr)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(0).scroller_width(0),
@@ -3422,7 +3518,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     .spacing(4)
     .width(Length::Fill),]
     .spacing(8)
-    .align_y(iced::Alignment::Center);
+    .align_y(iced::Alignment::Start);
     if !o.seg.is_empty() {
         let mut sg = row![].spacing(2);
         for (l, m, on) in &o.seg {
@@ -5027,7 +5123,7 @@ fn view_settings(s: &State) -> El<'_> {
         }
     };
     let mut c = column![body].spacing(14);
-    if s.set.tab == "profile" {
+    if false {
         c = c.push(ui::tb("Change password", 16.0).color(p.fg)).push(
             column![
                 ui::secret_row(
@@ -5128,11 +5224,19 @@ fn view_integrations(s: &State) -> El<'_> {
     };
     let head = container(
         row![
-            hd("Integration", 190.into()),
+            hd("Integration", 160.into()),
             hd("Status", 130.into()),
-            hd("Provider", 160.into()),
+            hd("Provider", 120.into()),
             hd("Details", Length::Fill),
-            hd("Action", 330.into())
+            hd(
+                "Action",
+                if s.set.integ.iter().any(|r| sv(&r["status"]) == "Connected") {
+                    330.0
+                } else {
+                    130.0
+                }
+                .into()
+            )
         ]
         .align_y(iced::Alignment::Center),
     )
@@ -5216,7 +5320,7 @@ fn view_integrations(s: &State) -> El<'_> {
     }
     container(column![
         container(column![ui::tb("Integrations", 16.0).color(p.fg), ui::muted(p, "Status is read from the providers that are connected. Nothing here is simulated.", 12.0)].spacing(2)).padding(20),
-        c
+        if WIDTH.with(|w| w.get()) < 1360.0 { pages::scroll_x(c.into(), if any_on { 1060.0 } else { 820.0 }) } else { c.into() }
     ])
     .width(Length::Fill)
     .style(ui::card_s)
