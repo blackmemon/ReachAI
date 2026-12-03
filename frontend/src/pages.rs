@@ -1,0 +1,2605 @@
+//! One layout per page. Every page here is built from its own note in docs/design-map.md.
+//! Shared parts (cards, buttons, badges, tables) come from ui.rs and app.rs.
+
+use super::*;
+use iced::widget::{column, container, row, scrollable, Space};
+use iced::Alignment::Center;
+
+pub fn has_detail(page: &str) -> bool {
+    matches!(
+        page,
+        "emails" | "sequences" | "contracts" | "conversations" | "lists"
+    )
+}
+
+fn hdr_bg2() -> impl Fn(&Theme) -> container::Style {
+    ui::fill(|p| ui::mix(p.card, p.mutc, 0.5), 0.0)
+}
+
+fn fv(r: &Row, k: &str) -> String {
+    r.data.get(k).map(sv).unwrap_or_default()
+}
+
+fn rows_of_tbl(s: &State) -> &[Row] {
+    s.tbl
+        .data
+        .as_ref()
+        .map(|d| d.rows.as_slice())
+        .unwrap_or(&[])
+}
+
+fn kc(s: &State, res: &str, col: &str, val: &str) -> i64 {
+    s.kpi
+        .get(&format!("{res}:{col}:{val}"))
+        .copied()
+        .unwrap_or(0)
+}
+
+fn total(s: &State) -> i64 {
+    s.tbl.data.as_ref().map(|d| d.total).unwrap_or(0)
+}
+
+fn card<'a>(c: impl Into<El<'a>>) -> El<'a> {
+    container(c).width(Length::Fill).style(ui::card_s).into()
+}
+
+fn head<'a>(p: ui::P, title: &str, sub: &str, right: Vec<El<'a>>) -> El<'a> {
+    let mut r = row![column![
+        ui::tb(title.to_string(), 16.0).color(p.fg),
+        ui::muted(p, sub.to_string(), 12.0)
+    ]
+    .spacing(2)
+    .width(Length::Fill)]
+    .spacing(8)
+    .align_y(Center);
+    for e in right {
+        r = r.push(e);
+    }
+    container(r).padding([16, 20]).into()
+}
+
+fn count_of(s: &State, key: &str) -> String {
+    s.dash["counts"][key]
+        .as_i64()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "-".into())
+}
+
+fn kpis<'a>(p: ui::P, items: Vec<(&str, String, &str)>) -> El<'a> {
+    let per = if phone() {
+        1
+    } else if narrow() {
+        2
+    } else {
+        4
+    };
+    let mut col = column![].spacing(16);
+    let mut it = items.into_iter().enumerate().peekable();
+    while it.peek().is_some() {
+        let mut r = row![].spacing(16);
+        let mut n = 0;
+        while n < per {
+            match it.next() {
+                Some((i, (l, v, ic))) => r = r.push(stat_card(p, l, v, ic, i)),
+                None => r = r.push(Space::new().width(Length::Fill)),
+            }
+            n += 1;
+        }
+        col = col.push(r);
+    }
+    col.into()
+}
+
+/// "Disconnected" banner: accent bar, badge, one sentence, outline Connect button.
+/// Small KPI card of the Contracts and Follow-ups pages: label and number, no icon.
+fn kpi_small<'a>(p: ui::P, label: &str, value: String, h: f32) -> El<'a> {
+    container(
+        column![
+            ui::muted(p, label.to_string(), 12.0),
+            ui::tb(value, 22.0).color(p.fg)
+        ]
+        .spacing(4),
+    )
+    .padding(20)
+    .width(Length::Fill)
+    .height(h)
+    .style(ui::card_s)
+    .into()
+}
+
+fn kpi_row<'a>(p: ui::P, items: Vec<(&str, String)>, per: usize, h: f32) -> El<'a> {
+    let per = if phone() { 2 } else if narrow() { 4 } else { per };
+    let mut col = column![].spacing(12);
+    let mut it = items.into_iter().peekable();
+    while it.peek().is_some() {
+        let mut r = row![].spacing(12);
+        for _ in 0..per {
+            match it.next() {
+                Some((l, v)) => r = r.push(kpi_small(p, l, v, h)),
+                None => r = r.push(Space::new().width(Length::Fill)),
+            }
+        }
+        col = col.push(r);
+    }
+    col.into()
+}
+
+fn banner<'a>(s: &'a State, p: ui::P, keys: &[&str]) -> Option<El<'a>> {
+    if s.set.integ.is_empty() {
+        return None;
+    }
+    let mut out = column![].spacing(8);
+    let mut any = false;
+    for k in keys {
+        if let Some(r) = s.set.integ.iter().find(|r| sv(&r["key"]) == *k) {
+            if sv(&r["status"]) != "Connected" {
+                any = true;
+                let msg = sv(&r["message"]);
+                out = out.push(
+                    container(
+                        row![
+                            container(Space::new())
+                                .width(3)
+                                .height(Length::Fill)
+                                .style(ui::fill(|p| p.c3, 0.0)),
+                            container(
+                                row![
+                                    ui::badge("Disconnected".into(), ui::BK::Mut),
+                                    ui::t(msg, 14.0).color(p.fg).width(Length::Fill),
+                                    ui::btn(p, ui::K::Out, "Connect", None, true)
+                                        .on_press(Msg::Go("settings".into())),
+                                ]
+                                .spacing(12)
+                                .align_y(Center)
+                            )
+                            .padding([13, 16])
+                            .width(Length::Fill),
+                        ]
+                        .height(Length::Shrink),
+                    )
+                    .width(Length::Fill)
+                    .style(ui::card_s),
+                );
+            }
+        }
+    }
+    any.then(|| out.into())
+}
+
+fn with_banner<'a>(s: &'a State, keys: &[&str], body: El<'a>) -> El<'a> {
+    let p = ui::pal_of(s.dark);
+    match banner(s, p, keys) {
+        Some(b) => column![b, body].spacing(16).into(),
+        None => body,
+    }
+}
+
+fn tabs<'a>(s: &State, names: &[&str]) -> El<'a> {
+    let mut r = row![].spacing(2);
+    for (i, n) in names.iter().enumerate() {
+        r = r.push(tab_btn(n, s.ptab == i, Msg::PTab(i)));
+    }
+    let pill = container(r).padding(3).style(ui::fill(|p| p.mutc, 10.0));
+    if narrow() {
+        scrollable(pill)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .into()
+    } else {
+        pill.into()
+    }
+}
+
+fn status_chips(res: &str, col: &str, all: &str) -> Vec<(String, String, String)> {
+    let mut v = vec![(all.to_string(), col.to_string(), String::new())];
+    if let Some(c) = registry::resource(res).and_then(|r| r.col(col)) {
+        for o in c.options {
+            v.push((o.to_string(), col.to_string(), o.to_string()));
+        }
+    }
+    v
+}
+
+fn empty_note<'a>(p: ui::P, t: &str) -> El<'a> {
+    container(ui::muted(p, t.to_string(), 14.0))
+        .padding(20)
+        .into()
+}
+
+fn back_btn<'a>(p: ui::P, label: &str) -> El<'a> {
+    ui::btn(p, ui::K::Out, label, Some("chevL"), true)
+        .on_press(Msg::Close)
+        .into()
+}
+
+// ---------------------------------------------------------------- dispatch
+
+pub fn page(s: &State) -> Option<El<'_>> {
+    let p = ui::pal_of(s.dark);
+    Some(match s.page.as_str() {
+        "dashboard" => dash(s, p),
+        "tasks" => table_card(
+            s,
+            &TblOpts {
+                title: Some("Task manager".into()),
+                chips: {
+                    let mut v = status_chips("tasks", "status", "All");
+                    v.remove(0);
+                    for c in v.iter_mut() {
+                        c.0 = format!("{}:{}", c.0, kc(s, "tasks", "status", &c.2));
+                    }
+                    v
+                },
+                add_label: Some("New task".into()),
+                avatars: Some(false),
+                plain_name: true,
+                no_select: true,
+                tight: true,
+                ..Default::default()
+            },
+        ),
+        "people" => table_card(
+            s,
+            &TblOpts {
+                link_cols: vec!["company"],
+                ..Default::default()
+            },
+        ),
+        "companies" => table_card(
+            s,
+            &TblOpts {
+                square: true,
+                ..Default::default()
+            },
+        ),
+        "lists" => lists(s, p),
+        "enrichment" => enrichment(s, p),
+        "emails" => emails(s, p),
+        "templates" => with_banner(
+            s,
+            &["email"],
+            table_card(
+                s,
+                &TblOpts {
+                    title: Some("Custom templates".into()),
+                    sub: Some(format!(
+                        "{} templates. Sequences use these same templates.",
+                        total(s)
+                    )),
+                    add_label: Some("New template".into()),
+                    avatars: Some(false),
+                    plain_name: true,
+                    bold_name: true,
+                    no_select: true,
+                    short_dates: true,
+                    suffix: vec![("used_in", "steps")],
+                    ..Default::default()
+                },
+            ),
+        ),
+        "sequences" => sequences(s, p),
+        "domains" => domains(s, p),
+        "calls" => calls(s, p),
+        "conversations" => conversations(s, p),
+        "meetings" => meetings(s, p),
+        "followups" => followups(s, p),
+        "contracts" => contracts(s, p),
+        "research" => research(s, p),
+        "campaigns" | "schedule" | "reports" => table_card(
+            s,
+            &TblOpts {
+                avatars: Some(true),
+                square: true,
+                sub_key: Some("note"),
+                ..Default::default()
+            },
+        ),
+        "help" => help(s, p),
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------- dashboard
+
+fn mini_list<'a>(
+    p: ui::P,
+    title: &str,
+    page: &str,
+    rows: &'a [Row],
+    name: &str,
+    sub: impl Fn(&Row) -> String,
+) -> El<'a> {
+    let mut c = column![row![
+        ui::tb(title.to_string(), 16.0)
+            .color(p.fg)
+            .width(Length::Fill),
+        button(
+            row![
+                ui::tm("View all", 12.0).color(p.pri_ink),
+                ui::icon("upRight", 10.0, p.pri_ink)
+            ]
+            .spacing(4)
+            .align_y(Center)
+        )
+        .style(ui::plain_style)
+        .padding(0)
+        .on_press(Msg::Go(page.to_string()))
+    ]
+    .align_y(Center)]
+    .spacing(0);
+    c = c.push(Space::new().height(8));
+    if rows.is_empty() {
+        c = c.push(ui::muted(p, "Nothing here yet.", 14.0));
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let st = fv(r, "status");
+        let left = container(
+            column![
+                ui::tm(fv(r, name), 14.0).color(p.fg),
+                ui::muted(p, sub(r), 12.0)
+            ]
+            .spacing(0),
+        )
+        .padding([4, 20])
+        .width(Length::FillPortion(2));
+        let right: El = if st.is_empty() {
+            Space::new().into()
+        } else {
+            ui::badge(st.clone(), ui::status_kind(&st))
+        };
+        let line = row![
+            left,
+            ui::vline(|p| p.bd, Length::Fill),
+            container(right)
+                .padding([0, 20])
+                .width(Length::FillPortion(1))
+                .align_x(iced::alignment::Horizontal::Right)
+                .center_y(Length::Fill)
+        ]
+        .height(40);
+        if i > 0 {
+            c = c.push(ui::hline(|p| p.bd));
+        }
+        c = c.push(line);
+    }
+    container(c)
+        .padding(20)
+        .width(Length::Fill)
+        .style(ui::card_s)
+        .into()
+}
+
+fn dash(s: &State, p: ui::P) -> El<'_> {
+    let stats = kpis(
+        p,
+        vec![
+            ("People", count_of(s, "people"), "user"),
+            ("Emails", count_of(s, "emails"), "mail"),
+            ("Conversations", count_of(s, "conversations"), "chat"),
+            ("Contracts", count_of(s, "contracts"), "brief"),
+        ],
+    );
+    let t = mini_list(p, "Tasks", "tasks", &s.dash_tasks, "task", |r| {
+        let d = fv(r, "due");
+        let o = fv(r, "owner");
+        match (d.is_empty(), o.is_empty()) {
+            (true, true) => "No due date".into(),
+            (false, true) => format!("Due {d}"),
+            (true, false) => o,
+            _ => format!("Due {d} · {o}"),
+        }
+    });
+    let f = mini_list(p, "Follow-ups", "followups", &s.dash_fu, "contact", |r| {
+        let a = fv(r, "next_action");
+        if a.is_empty() {
+            fv(r, "company")
+        } else {
+            a
+        }
+    });
+    let lists: El = if narrow() {
+        column![t, f].spacing(16).into()
+    } else {
+        row![t, f].spacing(16).into()
+    };
+    column![stats, lists].spacing(16).into()
+}
+
+// ---------------------------------------------------------------- lists
+
+fn lists(s: &State, p: ui::P) -> El<'_> {
+    // tabs: People lists / Company lists. The list "type" column holds Contacts or Companies.
+    let _ = p;
+    let comp = s.tbl.q.filters.iter().any(|f| f.col == "type" && f.value == "Companies");
+    let tabs = tab_pill(vec![
+        tab_btn(
+            &format!("People lists ({})", kc(s, "lists", "type", "Contacts")),
+            !comp,
+            Msg::QuickFilter("type".into(), "Contacts".into()),
+        ),
+        tab_btn(
+            &format!("Company lists ({})", kc(s, "lists", "type", "Companies")),
+            comp,
+            Msg::QuickFilter("type".into(), "Companies".into()),
+        ),
+    ]);
+    column![
+        row![tabs],
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("Lists".into()),
+                sub: Some(
+                    if comp {
+                        "Group your companies into lists for campaigns, sharing and bulk actions."
+                    } else {
+                        "Group your people into lists for campaigns, sharing and bulk actions."
+                    }
+                    .into()
+                ),
+                add_label: Some("New list".into()),
+                avatars: Some(false),
+                no_select: true,
+                bold_name: true,
+                dash: true,
+                sub_key: Some("description"),
+                quiet_filters: true,
+                tight: true,
+                ..Default::default()
+            },
+        )
+    ]
+    .spacing(10)
+    .into()
+}
+
+// ---------------------------------------------------------------- enrichment
+
+fn enrichment(s: &State, p: ui::P) -> El<'_> {
+    let _ = p;
+    let comp = s.tbl.q.filters.iter().any(|f| f.col == "kind" && f.value == "Companies");
+    let tabs = tab_pill(vec![
+        tab_btn(
+            &format!("People ({})", kc(s, "enrichment", "kind", "People")),
+            !comp,
+            Msg::QuickFilter("kind".into(), "People".into()),
+        ),
+        tab_btn(
+            &format!("Companies ({})", kc(s, "enrichment", "kind", "Companies")),
+            comp,
+            Msg::QuickFilter("kind".into(), "Companies".into()),
+        ),
+    ]);
+    column![
+        row![tabs],
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("Records with missing information".into()),
+                sub: Some(format!(
+                    "{} records need updates. A record leaves this list when all fields are filled in.",
+                    total(s)
+                )),
+                cols: Some(if comp {
+                    vec![
+                        ("record", "Company"),
+                        ("industry", "Industry"),
+                        ("location", "Location"),
+                        ("missing", "Missing field"),
+                        ("fields_found", "Fields found"),
+                    ]
+                } else {
+                    vec![
+                        ("record", "Name"),
+                        ("company", "Company"),
+                        ("job_title", "Job Title"),
+                        ("missing", "Missing field"),
+                        ("fields_found", "Fields found"),
+                    ]
+                }),
+                fields_of: if comp { 6 } else { 7 },
+                action: Some(("Edit", "edit")),
+                avatars: Some(false),
+                plain_name: true,
+                no_select: true,
+                dash: true,
+                quiet_filters: true,
+                no_add: true,
+                ..Default::default()
+            },
+        )
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn pager<'a>(s: &State, p: ui::P) -> El<'a> {
+    let (pg, size) = s
+        .tbl
+        .data
+        .as_ref()
+        .map(|d| (d.page, d.page_size.max(1)))
+        .unwrap_or((1, 25));
+    let pages = ((total(s) + size - 1) / size).max(1);
+    row![
+        ui::muted(p, format!("Page {pg} of {pages}"), 12.0),
+        Space::new().width(Length::Fill),
+        ui::btn(p, ui::K::Out, "Previous", None, true)
+            .on_press_maybe((pg > 1).then(|| Msg::PageTo(pg - 1))),
+        ui::btn(p, ui::K::Out, "Next", None, true)
+            .on_press_maybe((pg < pages).then(|| Msg::PageTo(pg + 1))),
+    ]
+    .spacing(8)
+    .align_y(Center)
+    .into()
+}
+
+// ---------------------------------------------------------------- emails
+
+fn emails(s: &State, p: ui::P) -> El<'_> {
+    let cur = s
+        .tbl
+        .q
+        .filters
+        .iter()
+        .find(|f| f.col == "status")
+        .map(|f| f.value.clone())
+        .unwrap_or_default();
+    let mut folders = column![].spacing(2);
+    if can(s, "emails", "create") {
+        folders = folders.push(
+            ui::btn(p, ui::K::Pri, "Compose", Some("plus"), false)
+                .width(Length::Fill)
+                .on_press(Msg::New),
+        );
+        folders = folders.push(Space::new().height(10));
+    }
+    let mut names: Vec<(String, String, &str)> = vec![("All mail".into(), String::new(), "mail")];
+    for (o, ic) in [
+        ("Draft", "file"),
+        ("Scheduled", "clock"),
+        ("Sent", "send"),
+        ("Replied", "chat"),
+        ("Failed", "alert"),
+    ] {
+        names.push((o.into(), o.into(), ic));
+    }
+    for (label, val, ic) in names {
+        let on = cur == val;
+        folders = folders.push(
+            button(
+                row![
+                    ui::icon(ic, 16.0, if on { p.pri_ink } else { p.mfg }),
+                    ui::tm(label, 14.0)
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(ui::nav_style(on))
+            .on_press(Msg::QuickFilter("status".into(), val)),
+        );
+    }
+    let left = container(folders)
+        .padding(12)
+        .width(if phone() { 150 } else { 220 });
+
+    // list pane
+    let search = container(
+        row![
+            ui::icon("search", 16.0, p.mfg),
+            ui::input("Search mail...", &s.tbl.search)
+                .on_input(Msg::Search)
+                .on_submit(Msg::RunSearch)
+                .style(|th, st| {
+                    let mut x = ui::input_style(th, st);
+                    x.border.width = 0.0;
+                    x.background = iced::Background::Color(iced::Color::TRANSPARENT);
+                    x
+                })
+        ]
+        .align_y(Center),
+    )
+    .padding([0, 10])
+    .width(Length::Fill)
+    .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0));
+    let mut bar = row![search].spacing(8).align_y(Center);
+    if can(s, "emails", "export") {
+        bar = bar.push(
+            ui::btn(p, ui::K::Out, "Export", Some("download"), true).on_press(Msg::OpenExport),
+        );
+    }
+    bar = bar.push(
+        ui::btn(p, ui::K::Out, "Email setup", Some("cog"), true)
+            .on_press(Msg::Go("settings".into())),
+    );
+    let mut list = column![container(bar).padding(12), ui::hline(|p| p.bd)];
+    let rs = rows_of_tbl(s);
+    if rs.is_empty() && s.tbl.data.is_some() {
+        list = list.push(empty_note(p, "Your inbox is empty."));
+    }
+    for r in rs {
+        let st = fv(r, "status");
+        let line = row![
+            container(ui::tm(fv(r, "to"), 14.0).color(p.fg)).width(Length::FillPortion(3)),
+            column![
+                ui::tm(fv(r, "subject"), 14.0).color(p.fg),
+                ui::muted(
+                    p,
+                    fv(r, "message").lines().next().unwrap_or("").to_string(),
+                    12.0
+                )
+                .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(6)),
+            ui::badge(st.clone(), ui::status_kind(&st)),
+            container(ui::muted(p, fv(r, "date"), 12.0)).width(90),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        list = list.push(
+            button(container(line).padding([12, 16]).width(Length::Fill))
+                .style(ui::plain_style)
+                .padding(0)
+                .width(Length::Fill)
+                .on_press(Msg::Open(r.id.clone())),
+        );
+        list = list.push(ui::hline(|p| p.bd));
+    }
+    list = list.push(container(pager(s, p)).padding([12, 16]));
+    let reading = s
+        .record
+        .as_ref()
+        .filter(|r| r.res == "emails" && r.id.is_some() && !s.edit_drawer);
+    let right: El = match reading {
+        Some(r) => email_detail(s, r, r.id.as_deref().unwrap_or(""), p),
+        None => scrollable(list)
+            .style(ui::scroll_style)
+            .width(Length::Fill)
+            .into(),
+    };
+    let body =
+        card(row![left, ui::vline(|p| p.bd, Length::Fill), right].height(Length::Fixed(620.0)));
+    with_banner(s, &["email"], body)
+}
+
+fn email_detail<'a>(s: &'a State, r: &'a RecordView, id: &str, p: ui::P) -> El<'a> {
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let st = f("status");
+    let mut bar = row![back_btn(p, "Back")].spacing(8).align_y(Center);
+    if can(s, "emails", "edit") {
+        bar = bar.push(
+            ui::btn(p, ui::K::Out, "Edit", Some("edit"), true).on_press(Msg::EditDrawer(true)),
+        );
+    }
+    if can(s, "emails", "delete") {
+        bar = bar.push(Space::new().width(Length::Fill));
+        bar = bar.push(if r.confirm_delete {
+            ui::btn(p, ui::K::Des, "Yes, delete", Some("trash"), true).on_press(Msg::Delete)
+        } else {
+            ui::btn(p, ui::K::Out, "Delete", Some("trash"), true).on_press(Msg::AskDelete)
+        });
+    }
+    let who = f("to");
+    let meta = row![
+        ui::avatar(&who, 40.0),
+        column![
+            ui::tm(format!("To: {who}"), 14.0).color(p.fg),
+            ui::muted(p, format!("{} · {}", f("date"), f("campaign")), 12.0)
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        ui::badge(st.clone(), ui::status_kind(&st)),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    scrollable(column![
+        container(bar).padding(12),
+        ui::hline(|p| p.bd),
+        container(
+            column![
+                ui::tb(f("subject"), 20.0).color(p.fg),
+                meta,
+                ui::hline(|p| p.bd),
+                ui::t(f("message"), 14.0).color(p.fg),
+                view_actions(s, r, id),
+            ]
+            .spacing(16)
+        )
+        .padding(24),
+    ])
+    .style(ui::scroll_style)
+    .width(Length::Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------- sequences
+
+fn sequences(s: &State, p: ui::P) -> El<'_> {
+    let _ = p;
+    let body = table_card(
+        s,
+        &TblOpts {
+            title: Some("Sequences".into()),
+            sub: Some(String::new()),
+            add_label: Some("New sequence".into()),
+            top_extra: Some(("Bump templates", "templates")),
+            avatars: Some(false),
+            plain_name: true,
+            bold_name: true,
+            no_select: true,
+            dash: true,
+            sub_key: Some("note"),
+            seq_actions: true,
+            ..Default::default()
+        },
+    );
+    with_banner(s, &["email", "ai"], body)
+}
+
+fn sequence_detail<'a>(s: &'a State, r: &'a RecordView, _id: &str, p: ui::P) -> El<'a> {
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let st = f("status");
+    let mut top = row![
+        back_btn(p, "All sequences"),
+        ui::tb(f("sequence"), 20.0).color(p.fg),
+        ui::badge(st.clone(), ui::status_kind(&st)),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    if can(s, "sequences", "edit") {
+        top = top.push(
+            ui::btn(p, ui::K::Out, "Edit details", Some("edit"), true)
+                .on_press(Msg::EditDrawer(true)),
+        );
+    }
+    let names = ["Builder", "Enrolled", "Rules"];
+    let body: El = match s.ptab {
+        1 => enrolled_tab(s, p),
+        2 => {
+            let c = column![
+                ui::tb("Stop rules", 16.0).color(p.fg),
+                ui::t(
+                    "A person is taken out of the sequence when you mark them as replied on their People record. Follow-up steps in the same thread keep the subject of the first email.",
+                    14.0
+                )
+                .color(p.fg),
+                ui::tb("Sending schedule", 16.0).color(p.fg),
+                ui::t(
+                    "Each step waits for the time you set on it. Tick \"Count business days only\" to skip weekends.",
+                    14.0
+                )
+                .color(p.fg),
+            ]
+            .spacing(10);
+            c.into()
+        }
+        _ => steps_builder(s, p),
+    };
+    column![
+        card(container(top).padding([14, 20])),
+        container(tabs(s, &names)),
+        card(container(body).padding(20)),
+    ]
+    .spacing(16)
+    .into()
+}
+
+// ---------------------------------------------------------------- domains
+
+fn domains(s: &State, p: ui::P) -> El<'_> {
+    let _ = p;
+    table_card(
+        s,
+        &TblOpts {
+            title: Some("Domain Health".into()),
+            add_label: Some("Add domain".into()),
+            avatars: Some(true),
+            square: true,
+            ..Default::default()
+        },
+    )
+}
+
+// ---------------------------------------------------------------- calls
+
+fn calls(s: &State, p: ui::P) -> El<'_> {
+    let names = ["Calls list", "Call log"];
+    let body: El = if s.ptab == 1 {
+        let mut c = column![head(p, "Call log", &format!("{} calls", total(s)), vec![])];
+        c = c.push(ui::hline(|p| p.bd));
+        let mut hd = row![
+            container(ui::tm("Contact", 14.0).color(p.mfg)).width(Length::FillPortion(3)),
+            container(ui::tm("When", 14.0).color(p.mfg)).width(Length::FillPortion(2)),
+            container(ui::tm("Direction", 14.0).color(p.mfg)).width(Length::FillPortion(2)),
+            container(ui::tm("Duration", 14.0).color(p.mfg)).width(Length::FillPortion(2)),
+            container(ui::tm("Outcome", 14.0).color(p.mfg)).width(Length::FillPortion(3)),
+            Space::new().width(80),
+        ]
+        .spacing(12);
+        hd = hd.align_y(Center);
+        c = c.push(container(hd).padding([10, 20]).style(hdr_bg2()));
+        for r in rows_of_tbl(s) {
+            let o = fv(r, "outcome");
+            let line = row![
+                container(ui::tm(fv(r, "contact"), 14.0).color(p.fg)).width(Length::FillPortion(3)),
+                container(ui::t(fv(r, "date"), 14.0).color(p.fg)).width(Length::FillPortion(2)),
+                container(ui::t(fv(r, "direction"), 14.0).color(p.fg))
+                    .width(Length::FillPortion(2)),
+                container(ui::t(fv(r, "duration"), 14.0).color(p.fg)).width(Length::FillPortion(2)),
+                container(if o.is_empty() {
+                    El::from(ui::muted(p, "—", 14.0))
+                } else {
+                    ui::badge(o.clone(), ui::status_kind(&o))
+                })
+                .width(Length::FillPortion(3)),
+                ui::btn(p, ui::K::Out, "Open", None, true).on_press(Msg::Open(r.id.clone())),
+            ]
+            .spacing(12)
+            .align_y(Center);
+            c = c
+                .push(container(line).padding([14, 20]))
+                .push(ui::hline(|p| p.bd));
+        }
+        c = c.push(container(pager(s, p)).padding([12, 20]));
+        card(c)
+    } else {
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("Calls".into()),
+                chips: status_chips("calls", "outcome", "All"),
+                add_label: Some("Log call".into()),
+                avatars: Some(true),
+                ..Default::default()
+            },
+        )
+    };
+    with_banner(
+        s,
+        &["ai", "phone"],
+        column![tabs(s, &names), body].spacing(16).into(),
+    )
+}
+
+// ---------------------------------------------------------------- conversations
+
+fn conversations(s: &State, p: ui::P) -> El<'_> {
+    let toggle = row![
+        Space::new().width(Length::Fill),
+        ui::btn(
+            p,
+            ui::K::Out,
+            if s.conv_table {
+                "Chat view"
+            } else {
+                "Table view"
+            },
+            Some(if s.conv_table { "chat" } else { "list" }),
+            true
+        )
+        .on_press(Msg::ConvTable(!s.conv_table)),
+    ];
+    let open = s
+        .record
+        .as_ref()
+        .filter(|r| r.res == "conversations" && r.id.is_some() && !s.edit_drawer);
+    if s.conv_table {
+        let mut c = column![
+            toggle,
+            table_card(
+                s,
+                &TblOpts {
+                    chips: status_chips("conversations", "channel", "All"),
+                    avatars: Some(true),
+                    ..Default::default()
+                }
+            )
+        ]
+        .spacing(12);
+        if let Some(r) = open {
+            c = c.push(conversation_detail(s, r, p));
+        }
+        return c.into();
+    }
+    // chat view: left list, right pane
+    let search = container(
+        row![
+            ui::icon("search", 16.0, p.mfg),
+            ui::input("Search conversations...", &s.tbl.search)
+                .on_input(Msg::Search)
+                .on_submit(Msg::RunSearch)
+                .style(|th, st| {
+                    let mut x = ui::input_style(th, st);
+                    x.border.width = 0.0;
+                    x.background = iced::Background::Color(iced::Color::TRANSPARENT);
+                    x
+                })
+        ]
+        .align_y(Center),
+    )
+    .padding([0, 10])
+    .width(Length::Fill)
+    .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0));
+    let mut chips = row![].spacing(6);
+    let cur = s
+        .tbl
+        .q
+        .filters
+        .iter()
+        .find(|f| f.col == "channel")
+        .map(|f| f.value.clone())
+        .unwrap_or_default();
+    for (l, v) in [
+        ("All", ""),
+        ("Email", "Email"),
+        ("Phone", "Phone"),
+        ("Text", "Text"),
+        ("Chat", "Chat"),
+    ] {
+        chips = chips.push(
+            button(ui::tm(l, 12.0))
+                .padding([2, 10])
+                .style(ui::seg_style(cur == v))
+                .on_press(Msg::QuickFilter("channel".into(), v.into())),
+        );
+    }
+    let mut list = column![
+        container(search).padding(12),
+        container(chips).padding([0, 12]),
+        Space::new().height(8),
+        ui::hline(|p| p.bd)
+    ];
+    let rs = rows_of_tbl(s);
+    if rs.is_empty() && s.tbl.data.is_some() {
+        list = list.push(empty_note(p, "No conversations yet."));
+    }
+    for r in rs {
+        let name = fv(r, "contact");
+        let line = row![
+            ui::avatar(&name, 40.0),
+            column![
+                ui::tm(name, 14.0).color(p.fg),
+                ui::muted(
+                    p,
+                    format!("{} · {}", fv(r, "company"), fv(r, "channel")),
+                    12.0
+                )
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            ui::badge(fv(r, "status"), ui::status_kind(&fv(r, "status"))),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        list = list.push(
+            button(container(line).padding([12, 16]).width(Length::Fill))
+                .style(ui::plain_style)
+                .padding(0)
+                .on_press(Msg::Open(r.id.clone())),
+        );
+        list = list.push(ui::hline(|p| p.bd));
+    }
+    let left = container(scrollable(list).style(ui::scroll_style)).width(if narrow() {
+        Length::Fill
+    } else {
+        Length::Fixed(360.0)
+    });
+    let pane: El = if let Some(r) = open {
+        conversation_detail(s, r, p)
+    } else {
+        container(
+            column![
+                ui::icon("chat", 40.0, p.mfg),
+                ui::tb("Select a conversation", 16.0).color(p.fg),
+                ui::muted(p, "Choose a contact on the left to see the details.", 14.0),
+            ]
+            .spacing(8)
+            .align_x(Center),
+        )
+        .center(Length::Fill)
+        .into()
+    };
+    let inner: El = if narrow() && open.is_none() {
+        left.into()
+    } else if narrow() {
+        pane
+    } else {
+        row![left, ui::vline(|p| p.bd, Length::Fill), pane].into()
+    };
+    column![toggle, card(container(inner).height(Length::Fixed(620.0)))]
+        .spacing(12)
+        .into()
+}
+
+fn conversation_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let st = f("status");
+    let name = f("contact");
+    let mut tools = row![].spacing(8);
+    if can(s, "conversations", "edit") {
+        tools = tools.push(
+            ui::btn(p, ui::K::Out, "Edit", Some("edit"), true).on_press(Msg::EditDrawer(true)),
+        );
+    }
+    let head = row![
+        back_btn(p, "Close"),
+        ui::avatar(&name, 40.0),
+        column![
+            ui::tb(name, 16.0).color(p.fg),
+            ui::muted(p, f("company"), 12.0)
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        ui::badge(st.clone(), ui::status_kind(&st)),
+        tools,
+    ]
+    .spacing(12)
+    .align_y(Center);
+    column![
+        container(head).padding(16),
+        ui::hline(|p| p.bd),
+        container(
+            column![
+                kv(p, "Channel", f("channel")),
+                kv(p, "Company", f("company")),
+                kv(p, "Status", st),
+                ui::muted(
+                    p,
+                    "Message history is not stored in this version.".to_string(),
+                    12.0
+                ),
+            ]
+            .spacing(12)
+        )
+        .padding(24)
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+fn kv<'a>(p: ui::P, k: &str, v: String) -> El<'a> {
+    column![
+        ui::muted(p, k.to_string(), 12.0),
+        ui::t(if v.is_empty() { "—".to_string() } else { v }, 14.0).color(p.fg)
+    ]
+    .spacing(2)
+    .width(Length::Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------- meetings
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn meetings(s: &State, p: ui::P) -> El<'_> {
+    let names = [
+        "Calendar",
+        "Meetings",
+        "Booking links",
+        "Inbound routing",
+        "Analytics",
+        "Integrations",
+    ];
+    let body: El = match s.ptab {
+        1 => table_card(
+            s,
+            &TblOpts {
+                title: Some("Meetings".into()),
+                add_label: Some("Add Meeting".into()),
+                avatars: Some(false),
+                plain_name: true,
+                no_select: true,
+                dash: true,
+                short_dates: true,
+                ..Default::default()
+            },
+        ),
+        0 => calendar(s, p),
+        n => {
+            let (title, note) = match n {
+                2 => ("Booking links", "Booking links let people pick a time on your calendar."),
+                3 => ("Inbound routing", "Rules for who receives a meeting booked from a form."),
+                4 => ("Analytics", "Meeting results appear here once meetings are booked."),
+                _ => ("Integrations", "Connect a calendar and a video provider in Settings."),
+            };
+            let btns: Vec<El> = if n == 5 {
+                vec![ui::btn(p, ui::K::Out, "Open Settings", None, true)
+                    .on_press(Msg::Go("settings".into()))
+                    .into()]
+            } else {
+                vec![]
+            };
+            let mut c = column![head(p, title, note, btns)];
+            c = c.push(ui::hline(|p| p.bd));
+            c = c.push(empty_note(p, "Nothing here yet."));
+            card(c)
+        }
+    };
+    let mut col = column![tabs(s, &names)].spacing(16);
+    if s.ptab == 0 {
+        col = col.push(
+            container(
+                row![
+                    container(Space::new())
+                        .width(3)
+                        .height(Length::Fill)
+                        .style(ui::fill(|p| p.c3, 0.0)),
+                    container({
+                        let lead = ui::tb("No outside calendar is connected. ", 14.0).color(p.fg);
+                        let rest = ui::t(
+                            "Only meetings saved in ReachAI are shown. Connect Google Calendar or Outlook to see outside events and avoid double-booking.",
+                            14.0
+                        )
+                        .color(p.fg)
+                        .width(Length::Fill);
+                        if narrow() {
+                            El::from(column![lead, rest].spacing(2))
+                        } else {
+                            row![lead, rest].align_y(Center).into()
+                        }
+                    })
+                    .padding([13, 16])
+                    .width(Length::Fill),
+                ]
+                .height(Length::Shrink),
+            )
+            .width(Length::Fill)
+            .style(ui::card_s),
+        );
+    }
+    with_banner(s, &["calendar"], col.push(body).into())
+}
+
+fn calendar(s: &State, p: ui::P) -> El<'_> {
+    let (ty, tm_, td) = platform::today();
+    let base = ty * 12 + (tm_ as i32 - 1) + s.cal_off;
+    let (y, m) = (base.div_euclid(12), (base.rem_euclid(12) + 1) as u32);
+    let first = platform::days_from_civil(y, m, 1);
+    let next = if m == 12 {
+        platform::days_from_civil(y + 1, 1, 1)
+    } else {
+        platform::days_from_civil(y, m + 1, 1)
+    };
+    let dim = (next - first) as u32;
+    // 1970-01-01 was a Thursday; Sunday = 0
+    let offset = ((first + 4).rem_euclid(7)) as u32;
+    let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    let prev_dim = (first - platform::days_from_civil(py, pm, 1)) as u32;
+    let rs = rows_of_tbl(s);
+    let key = |d: u32| format!("{y:04}-{m:02}-{d:02}");
+    let nav = row![
+        ui::icon_btn(p, "chevL", 32.0)
+            .style(ui::kind_style(ui::K::Out))
+            .on_press(Msg::CalMove(-1)),
+        ui::icon_btn(p, "chevR", 32.0)
+            .style(ui::kind_style(ui::K::Out))
+            .on_press(Msg::CalMove(1)),
+        ui::tb(format!("{} {}", MONTHS[(m - 1) as usize], y), 16.0)
+            .color(p.fg)
+            .width(Length::Fill),
+        ui::btn(p, ui::K::Out, "Today", None, true).on_press(Msg::CalMove(0)),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    let mut grid = column![].spacing(0);
+    let mut wk = row![];
+    for d in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+        wk = wk.push(
+            container(ui::t(d, 12.0).color(p.mfg))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding([10, 8]),
+        );
+    }
+    grid = grid.push(wk).push(ui::hline(|p| p.bd));
+    let weeks = (offset + dim + 6) / 7;
+    for w in 0..weeks {
+        let mut line = row![];
+        for dow in 0..7u32 {
+            let idx = w * 7 + dow;
+            let cell: El = if idx < offset || idx >= offset + dim {
+                let n = if idx < offset {
+                    prev_dim - (offset - idx) + 1
+                } else {
+                    idx - offset - dim + 1
+                };
+                container(ui::t(n.to_string(), 12.0).color(ui::alpha(p.mfg, 0.7)))
+                    .padding([12, 16])
+                    .width(Length::Fill)
+                    .height(96)
+                    .into()
+            } else {
+                let d = idx - offset + 1;
+                let k = key(d);
+                let today = s.cal_off == 0 && d == td;
+                let sel = s.cal_sel.as_deref() == Some(k.as_str());
+                let mut c = column![container(ui::tm(d.to_string(), 12.0).color(if today {
+                    p.prf
+                } else {
+                    p.fg
+                }))
+                .center_x(22)
+                .center_y(22)
+                .style(move |_: &Theme| container::Style {
+                    background: today.then_some(iced::Background::Color(p.pri)),
+                    border: iced::border::rounded(11),
+                    ..Default::default()
+                })]
+                .spacing(4);
+                for r in rs.iter().filter(|r| fv(r, "date") == k).take(2) {
+                    let t = fv(r, "time");
+                    let label = if t.is_empty() {
+                        fv(r, "meeting")
+                    } else {
+                        format!("{} {}", t, fv(r, "meeting"))
+                    };
+                    let label = if phone() {
+                        "•".to_string()
+                    } else if label.chars().count() > 17 {
+                        format!("{}…", label.chars().take(16).collect::<String>())
+                    } else {
+                        label
+                    };
+                    c = c.push(
+                        container(
+                            ui::t(label, 11.0)
+                                .color(p.pri_ink)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        )
+                        .padding([1, 6])
+                        .width(Length::Fill)
+                        .style(ui::fill(|p| ui::alpha(p.pri, 0.14), 4.0)),
+                    );
+                }
+                button(
+                    container(c)
+                        .padding(iced::Padding {
+                            top: 10.0,
+                            right: 6.0,
+                            bottom: 6.0,
+                            left: 10.0,
+                        })
+                        .width(Length::Fill)
+                        .height(96),
+                )
+                .padding(0)
+                .width(Length::Fill)
+                .style(move |th: &Theme, st| {
+                    let mut x = ui::plain_style(th, st);
+                    if sel {
+                        x.background = Some(iced::Background::Color(ui::alpha(p.pri, 0.08)));
+                    }
+                    x
+                })
+                .on_press(Msg::CalSel(Some(k)))
+                .into()
+            };
+            line = line
+                .push(container(cell).width(Length::Fill))
+                .push(ui::vline(|p| p.bd, Length::Fixed(96.0)));
+        }
+        grid = grid.push(line).push(ui::hline(|p| p.bd));
+    }
+    let cal = card(column![
+        container(nav).padding([16, 20]),
+        ui::hline(|p| p.bd),
+        grid
+    ]);
+
+    // right column
+    let day_list = |title: String, items: Vec<&Row>| -> El<'_> {
+        let mut c = column![ui::tb(title, 14.0).color(p.fg), Space::new().height(8)].spacing(0);
+        if items.is_empty() {
+            c = c.push(ui::muted(p, "Nothing planned.", 14.0));
+        }
+        let n = items.len();
+        for (i, r) in items.into_iter().enumerate() {
+            c = c.push(
+                button(
+                    column![
+                        ui::tm(format!("{} with {}", fv(r, "meeting"), fv(r, "with")), 14.0)
+                            .color(p.fg),
+                        ui::muted(
+                            p,
+                            format!("{} · {}", fmt_date(&fv(r, "date"), true), fv(r, "time")),
+                            11.0
+                        )
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                )
+                .padding([12, 0])
+                .width(Length::Fill)
+                .style(ui::plain_style)
+                .on_press(Msg::Open(r.id.clone())),
+            );
+            if i + 1 < n {
+                c = c.push(ui::hline(|p| p.bd));
+            }
+        }
+        container(c)
+            .padding(20)
+            .width(Length::Fill)
+            .style(ui::card_s)
+            .into()
+    };
+    let sel_card: El = match &s.cal_sel {
+        None => container(
+            column![
+                ui::icon("clock", 24.0, p.mfg),
+                ui::tb("No date selected", 14.0).color(p.fg),
+                ui::muted(
+                    p,
+                    "Click a day on the calendar to view its meetings.",
+                    11.0
+                )
+                .align_x(iced::alignment::Horizontal::Center)
+            ]
+            .spacing(6)
+            .align_x(iced::Alignment::Center),
+        )
+        .padding(24)
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .style(ui::card_s)
+        .into(),
+        Some(k) => day_list(
+            fmt_date(k, false),
+            rs.iter().filter(|r| &fv(r, "date") == k).collect(),
+        ),
+    };
+    let today_key = format!("{ty:04}-{tm_:02}-{td:02}");
+    let mut up: Vec<&Row> = rs
+        .iter()
+        .filter(|r| fv(r, "date") >= today_key && fv(r, "status") != "Cancelled")
+        .collect();
+    up.sort_by_key(|r| (fv(r, "date"), fv(r, "time")));
+    up.truncate(4);
+    let right = column![sel_card, day_list("Upcoming Meetings".into(), up)].spacing(16);
+    if narrow() {
+        column![cal, right].spacing(16).into()
+    } else {
+        row![
+            container(cal).width(Length::Fill),
+            container(right).width(275)
+        ]
+        .spacing(16)
+        .into()
+    }
+}
+
+// ---------------------------------------------------------------- follow-ups
+
+fn followups(s: &State, p: ui::P) -> El<'_> {
+    let kp = kpi_row(
+        p,
+        vec![
+            ("Active sequences", kc(s, "sequences", "status", "Active").to_string()),
+            ("Paused sequences", kc(s, "sequences", "status", "Paused").to_string()),
+            ("Completed sequences", kc(s, "sequences", "status", "Completed").to_string()),
+            ("Follow-up emails sent", "0".to_string()),
+            ("Pending tasks", kc(s, "tasks", "status", "Open").to_string()),
+            ("Overdue tasks", "0".to_string()),
+            ("Prospect replies", kc(s, "followups", "replied", "Yes").to_string()),
+            ("Meetings from follow-ups", "0".to_string()),
+        ],
+        7,
+        104.0,
+    );
+    let names = ["All Follow-ups", "Sequences", "Tasks", "Automation Rules", "Analytics"];
+    let body: El = if s.ptab == 0 {
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("All follow-ups".into()),
+                sub: Some(
+                    "Every contact in a follow-up sequence. A reply stops automatic emails for that contact."
+                        .into(),
+                ),
+                add_label: Some("Add contacts".into()),
+                avatars: Some(false),
+                no_select: true,
+                plain_name: true,
+                tight: true,
+                empty_text: Some(
+                    "No contacts are in a follow-up sequence yet. Select Add contacts.".into(),
+                ),
+                ..Default::default()
+            },
+        )
+    } else {
+        let (title, note, go) = match s.ptab {
+            1 => ("Sequences", "Open the Sequences page to change steps.", Some(("Open Sequences", "sequences"))),
+            2 => ("Tasks", "Follow-up tasks are managed on the Tasks page.", Some(("Open Tasks", "tasks"))),
+            3 => ("Automation Rules", "Rules for follow-ups are set inside each sequence.", None),
+            _ => ("Analytics", "Follow-up results appear here once sequences send.", None),
+        };
+        let btns: Vec<El> = go
+            .map(|(l, pg)| {
+                ui::btn(p, ui::K::Out, l, None, true)
+                    .on_press(Msg::Go(pg.into()))
+                    .into()
+            })
+            .into_iter()
+            .collect();
+        let mut c = column![head(p, title, note, btns)];
+        c = c.push(ui::hline(|p| p.bd));
+        c = c.push(empty_note(p, "Nothing here yet."));
+        card(c)
+    };
+    with_banner(
+        s,
+        &["email", "ai"],
+        column![kp, tabs(s, &names), body].spacing(16).into(),
+    )
+}
+
+// ---------------------------------------------------------------- contracts
+
+fn contracts(s: &State, p: ui::P) -> El<'_> {
+    let kp = kpi_row(
+        p,
+        vec![
+            ("Total contracts", count_of(s, "contracts")),
+            ("Active", kc(s, "contracts", "status", "Active").to_string()),
+            ("Pending offers", kc(s, "contracts", "status", "Offer sent").to_string()),
+            ("Completed", kc(s, "contracts", "status", "Completed").to_string()),
+            ("Closed", kc(s, "contracts", "status", "Closed").to_string()),
+            ("Fixed-price", kc(s, "contracts", "type", "Fixed price").to_string()),
+            ("Hourly", kc(s, "contracts", "type", "Hourly").to_string()),
+        ],
+        7,
+        86.0,
+    );
+    let t = table_card(
+        s,
+        &TblOpts {
+            title: Some("Contracts".into()),
+            sub: Some("From proposal to closure. Fixed-price and hourly.".into()),
+            add_label: Some("New contract".into()),
+            avatars: Some(false),
+            plain_name: false,
+            no_select: true,
+            tight: true,
+            raw_dates: true,
+            prefix: vec![("value", "$")],
+            link_cols: vec!["client", "person"],
+            ..Default::default()
+        },
+    );
+    column![kp, t].spacing(16).into()
+}
+
+fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let st = f("status");
+    let steps = ["Proposal", "Offer sent", "Active", "Completed", "Closed"];
+    let at = steps.iter().position(|x| *x == st).unwrap_or(0);
+    let mut bar = row![].spacing(6).align_y(Center);
+    for (i, n) in steps.iter().enumerate() {
+        let done = i <= at && steps.contains(&st.as_str());
+        bar = bar.push(
+            container(ui::tm(n.to_string(), 12.0).color(if done {
+                iced::Color::WHITE
+            } else {
+                p.mfg
+            }))
+            .padding([6, 12])
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .style(move |_: &Theme| container::Style {
+                background: Some(iced::Background::Color(if done { p.pri } else { p.mutc })),
+                border: iced::border::rounded(6),
+                ..Default::default()
+            }),
+        );
+    }
+    let mut top = row![
+        back_btn(p, "All contracts"),
+        ui::tb(f("contract"), 20.0).color(p.fg),
+        ui::badge(st.clone(), ui::status_kind(&st)),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    if can(s, "contracts", "edit") {
+        top = top.push(
+            ui::btn(p, ui::K::Out, "Edit contract", Some("edit"), true)
+                .on_press(Msg::EditDrawer(true)),
+        );
+    }
+    let names = ["Overview", "Payments"];
+    let body: El = if s.ptab == 1 {
+        milestones_view(s, p)
+    } else {
+        let mut g = column![].spacing(16);
+        for pair in [
+            [("Client", f("client")), ("Type", f("type"))],
+            [("Value", f("value")), ("Status", st.clone())],
+            [("Start", f("start_date")), ("End", f("end_date"))],
+        ] {
+            g = g.push(
+                row![
+                    kv(p, pair[0].0, pair[0].1.clone()),
+                    kv(p, pair[1].0, pair[1].1.clone())
+                ]
+                .spacing(16),
+            );
+        }
+        g.into()
+    };
+    column![
+        card(container(top).padding([14, 20])),
+        card(container(bar).padding(16)),
+        tabs(s, &names),
+        card(container(body).padding(20)),
+    ]
+    .spacing(16)
+    .into()
+}
+
+// ---------------------------------------------------------------- list detail
+
+fn list_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let st = f("status");
+    let mut top = row![
+        back_btn(p, "Back to lists"),
+        ui::tb(f("list"), 20.0).color(p.fg),
+        ui::badge(f("type"), ui::BK::Mut),
+        ui::badge(st.clone(), ui::status_kind(&st)),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    if can(s, "lists", "edit") {
+        top = top.push(
+            ui::btn(p, ui::K::Out, "Edit details", Some("edit"), true)
+                .on_press(Msg::EditDrawer(true)),
+        );
+    }
+    let info = row![
+        kv(p, "Type", f("type")),
+        kv(p, "Members", f("contacts")),
+        kv(p, "Updated", f("updated")),
+    ]
+    .spacing(16);
+    column![
+        card(container(top).padding([14, 20])),
+        card(container(info).padding(20)),
+    ]
+    .spacing(16)
+    .into()
+}
+
+pub fn detail<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
+    let p = ui::pal_of(s.dark);
+    let id = r.id.clone().unwrap_or_default();
+    match r.res.as_str() {
+        "emails" => emails(s, p),
+        "sequences" => sequence_detail(s, r, &id, p),
+        "contracts" => contract_detail(s, r, p),
+        "conversations" => conversations(s, p),
+        _ => list_detail(s, r, p),
+    }
+}
+
+// ---------------------------------------------------------------- research
+
+fn research(s: &State, p: ui::P) -> El<'_> {
+    let mut r = row![].spacing(2);
+    for (i, (l, key)) in registry::RESEARCH_TABS.iter().enumerate() {
+        r = r.push(tab_btn(
+            l,
+            s.tbl.res == *key,
+            Msg::Go(format!("research:{i}")),
+        ));
+    }
+    let tabs_el: El = container(r)
+        .padding(3)
+        .style(ui::outline(|p| p.mutc, |p| p.bd, 8.0))
+        .into();
+    let body: El = match s.tbl.res.as_str() {
+        "r_ai" => {
+            let kp = kpis(
+                p,
+                vec![
+                    ("Companies", count_of(s, "r_ai"), "box"),
+                    ("Contacts", count_of(s, "r_ai_contacts"), "user"),
+                    (
+                        "Active",
+                        kc(s, "r_ai", "status", "Active").to_string(),
+                        "check",
+                    ),
+                    ("Lists", count_of(s, "r_ai_lists"), "list"),
+                ],
+            );
+            column![
+                kp,
+                table_card(
+                    s,
+                    &TblOpts {
+                        title: Some("Results".into()),
+                        add_label: Some("Add company".into()),
+                        square: true,
+                        avatars: Some(true),
+                        ..Default::default()
+                    }
+                )
+            ]
+            .spacing(16)
+            .into()
+        }
+        "r_comp" => {
+            let kp = kpis(
+                p,
+                vec![
+                    ("Competitors", count_of(s, "r_comp"), "target"),
+                    (
+                        "High threat",
+                        kc(s, "r_comp", "threat_level", "High").to_string(),
+                        "alert",
+                    ),
+                ],
+            );
+            column![
+                kp,
+                table_card(
+                    s,
+                    &TblOpts {
+                        title: Some("Competitors".into()),
+                        add_label: Some("Add competitor".into()),
+                        square: true,
+                        avatars: Some(true),
+                        ..Default::default()
+                    }
+                )
+            ]
+            .spacing(16)
+            .into()
+        }
+        _ => {
+            let kp = kpis(p, vec![("Collections", count_of(s, "r_data"), "layers")]);
+            column![
+                kp,
+                table_card(
+                    s,
+                    &TblOpts {
+                        title: Some("Collections".into()),
+                        add_label: Some("New collection".into()),
+                        avatars: Some(false),
+                        ..Default::default()
+                    }
+                )
+            ]
+            .spacing(16)
+            .into()
+        }
+    };
+    column![tabs_el, body].spacing(16).into()
+}
+
+// ---------------------------------------------------------------- help
+
+const FAQ: &[(&str, &str)] = &[
+    (
+        "How do I open a full record?",
+        "Click a name in any table. The record opens with all its fields.",
+    ),
+    (
+        "How do I import people or companies?",
+        "Open People or Companies and press Import. Choose a CSV or XLSX file, match the columns, check the preview, then save.",
+    ),
+    (
+        "How do I export a table?",
+        "Press Export above the table. Choose CSV or XLSX, all rows or selected rows, and the columns you want.",
+    ),
+    (
+        "Why can I not see a page?",
+        "Your role decides which pages you can open. Ask the Owner of your company to change your role.",
+    ),
+    (
+        "Why does a page say Disconnected?",
+        "That page needs a provider, such as an email service. Open Settings, then Integrations, to connect one.",
+    ),
+];
+
+fn help(s: &State, p: ui::P) -> El<'_> {
+    let mut c = column![head(p, "Help", "Answers to common questions.", vec![])];
+    for (i, (q, a)) in FAQ.iter().enumerate() {
+        let open = s.faq == Some(i);
+        c = c.push(ui::hline(|p| p.bd));
+        c = c.push(
+            button(
+                row![
+                    ui::tm(q.to_string(), 14.0).color(p.fg).width(Length::Fill),
+                    ui::icon(if open { "chevD" } else { "chevR" }, 16.0, p.mfg),
+                ]
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding([14, 20])
+            .style(ui::plain_style)
+            .on_press(Msg::Faq(i)),
+        );
+        if open {
+            c = c.push(container(ui::t(a.to_string(), 14.0).color(p.mfg)).padding([0, 20]));
+            c = c.push(Space::new().height(14));
+        }
+    }
+    card(c)
+}
+
+// ---------------------------------------------------------------- filter drawer
+
+pub fn filter_drawer(s: &State) -> El<'_> {
+    let p = ui::pal_of(s.dark);
+    let Some(res) = registry::resource(&s.tbl.res) else {
+        return Space::new().into();
+    };
+    let title = row![
+        ui::tb("Filters", 18.0).color(p.fg).width(Length::Fill),
+        ui::icon_btn(p, "x", 32.0).on_press(Msg::ToggleFilters)
+    ]
+    .align_y(Center);
+    let labels: Vec<String> = res.cols.iter().map(|c| c.label.to_string()).collect();
+    let cur_label = s
+        .tbl
+        .f_col
+        .as_ref()
+        .and_then(|k| res.col(k))
+        .map(|c| c.label.to_string());
+    let form = column![
+        ui::label("Column").color(p.fg),
+        ui::pick(labels, cur_label, |l| Msg::FCol(
+            res.cols
+                .iter()
+                .find(|c| c.label == l)
+                .map(|c| c.key.to_string())
+                .unwrap_or_default()
+        ))
+        .placeholder("Choose a column")
+        .width(Length::Fill),
+        ui::label("Condition").color(p.fg),
+        ui::pick(
+            OPS.iter().map(|o| o.to_string()).collect::<Vec<_>>(),
+            s.tbl.f_op.clone(),
+            Msg::FOp
+        )
+        .placeholder("Choose a condition")
+        .width(Length::Fill),
+        ui::label("Value").color(p.fg),
+        ui::input("Value", &s.tbl.f_val)
+            .on_input(Msg::FVal)
+            .on_submit(Msg::AddFilter),
+        ui::btn(p, ui::K::Pri, "Add filter", Some("plus"), false)
+            .width(Length::Fill)
+            .on_press(Msg::AddFilter),
+    ]
+    .spacing(8);
+    let mut active = column![ui::tb("Active filters", 14.0).color(p.fg)].spacing(6);
+    if s.tbl.q.filters.is_empty() {
+        active = active.push(ui::muted(p, "No filters yet.", 12.0));
+    }
+    for f in &s.tbl.q.filters {
+        active = active.push(
+            container(
+                ui::t(
+                    format!(
+                        "{} {} {}",
+                        res.col(&f.col).map(|c| c.label).unwrap_or(&f.col),
+                        f.op,
+                        f.value
+                    ),
+                    13.0,
+                )
+                .color(p.fg),
+            )
+            .padding([4, 10])
+            .style(ui::fill(|p| p.mutc, 12.0)),
+        );
+    }
+    let foot = row![
+        Space::new().width(Length::Fill),
+        ui::btn(p, ui::K::Out, "Clear all", None, false).on_press(Msg::ClearFilters),
+        ui::btn(p, ui::K::Pri, "Done", None, false).on_press(Msg::ToggleFilters),
+    ]
+    .spacing(8);
+    column![
+        container(title).padding([0, 20]).height(64).center_y(64),
+        ui::hline(|p| p.bd),
+        scrollable(
+            container(column![form, Space::new().height(12), active].spacing(8)).padding(20)
+        )
+        .style(ui::scroll_style)
+        .height(Length::Fill),
+        ui::hline(|p| p.bd),
+        container(foot).padding(16),
+    ]
+    .into()
+}
+
+// ---------------------------------------------------------------- designed sub-views
+
+fn field<'a>(p: ui::P, label: &str, w: Length, input: El<'a>) -> El<'a> {
+    column![ui::label(label.to_string()).color(p.mfg), input]
+        .spacing(4)
+        .width(w)
+        .into()
+}
+
+/// Vertical step timeline: a dot with a line, then the step card.
+fn steps_builder<'a>(s: &'a State, p: ui::P) -> El<'a> {
+    let x = &s.extra;
+    let can_edit = can(s, "sequences", "edit");
+    let mut c = column![].spacing(0);
+    if x.steps.is_empty() {
+        c = c.push(ui::muted(
+            p,
+            "No steps yet. Add the first step below.",
+            14.0,
+        ));
+    }
+    let n = x.steps.len();
+    for (i, st) in x.steps.iter().enumerate() {
+        let ti = |ph: &'static str, v: &'a str, f: u8| -> El<'a> {
+            let t = ui::input(ph, v);
+            if can_edit {
+                t.on_input(move |t| Msg::StepSet(i, f, t)).into()
+            } else {
+                t.into()
+            }
+        };
+        let dot = container(ui::tb((i + 1).to_string(), 12.0).color(iced::Color::WHITE))
+            .center(28)
+            .style(ui::fill(|p| p.pri, 14.0));
+        let line: El = if i + 1 < n || can_edit {
+            ui::vline(|p| p.bd, Length::Fill)
+        } else {
+            Space::new().into()
+        };
+        let rail = column![dot, container(line).center_x(28).height(Length::Fill)]
+            .align_x(Center)
+            .width(28);
+        let mut body = column![
+            row![
+                field(
+                    p,
+                    "Step name",
+                    Length::FillPortion(3),
+                    ti("Name", &st.name, 0)
+                ),
+                field(
+                    p,
+                    "Wait",
+                    Length::FillPortion(1),
+                    ti("Wait", &st.wait_value, 1)
+                ),
+                field(
+                    p,
+                    "Unit",
+                    Length::FillPortion(1),
+                    ui::pick(
+                        vec!["hours".to_string(), "days".to_string(), "weeks".to_string()],
+                        (!st.wait_unit.is_empty()).then(|| st.wait_unit.clone()),
+                        move |v| Msg::StepSet(i, 2, v),
+                    )
+                    .width(Length::Fill)
+                    .into()
+                ),
+            ]
+            .spacing(12),
+            field(
+                p,
+                "Subject (leave empty on a follow-up to keep the thread)",
+                Length::Fill,
+                ti("Subject", &st.subject, 3)
+            ),
+            field(
+                p,
+                "Message. You can use {{first_name}} and {{company}}",
+                Length::Fill,
+                ti("Message", &st.body, 4)
+            ),
+        ]
+        .spacing(12);
+        if can_edit {
+            body = body.push(
+                row![
+                    ui::check(st.business)
+                        .label("Count business days only")
+                        .on_toggle(move |v| Msg::StepFlag(i, 0, v)),
+                    ui::check(st.reply)
+                        .label("Reply in the same thread")
+                        .on_toggle(move |v| Msg::StepFlag(i, 1, v)),
+                    Space::new().width(Length::Fill),
+                    ui::btn(p, ui::K::Out, "Delete step", Some("trash"), true)
+                        .on_press(Msg::StepDel(i)),
+                ]
+                .spacing(16)
+                .align_y(Center),
+            );
+        }
+        c = c.push(
+            row![
+                rail,
+                container(body)
+                    .padding(16)
+                    .width(Length::Fill)
+                    .style(ui::card_s)
+            ]
+            .spacing(16),
+        );
+        c = c.push(Space::new().height(12));
+    }
+    if can_edit {
+        c = c.push(
+            row![
+                ui::btn(p, ui::K::Out, "Add a step", Some("plus"), false).on_press(Msg::StepAdd),
+                ui::btn(p, ui::K::Pri, "Save steps", None, false).on_press(Msg::StepsSave),
+            ]
+            .spacing(8),
+        );
+    }
+    c.into()
+}
+
+fn enrolled_tab<'a>(s: &'a State, p: ui::P) -> El<'a> {
+    let x = &s.extra;
+    let mut c = column![
+        ui::tb("Enrolled people", 16.0).color(p.fg),
+        ui::muted(p, format!("{} enrolled", x.enrolls.len()), 12.0),
+    ]
+    .spacing(4);
+    if can(s, "sequences", "edit") {
+        c = c.push(Space::new().height(8)).push(
+            row![
+                ui::input("Email addresses, separated by commas", &x.enroll_emails)
+                    .on_input(Msg::EnrollEmails)
+                    .width(Length::Fill),
+                ui::btn(p, ui::K::Pri, "Enroll", Some("plus"), false)
+                    .on_press_maybe((!x.busy).then_some(Msg::Enroll)),
+            ]
+            .spacing(8),
+        );
+    }
+    c = c.push(Space::new().height(8));
+    for e in &x.enrolls {
+        let st = sv(&e["state"]);
+        let err = sv(&e["error"]);
+        c = c.push(ui::hline(|p| p.bd)).push(
+            container(
+                row![
+                    ui::tm(sv(&e["name"]), 14.0)
+                        .color(p.fg)
+                        .width(Length::FillPortion(3)),
+                    container(ui::badge(st.clone(), ui::status_kind(&st)))
+                        .width(Length::FillPortion(2)),
+                    ui::t(format!("Next step {}", sv(&e["next_step"])), 14.0)
+                        .color(p.fg)
+                        .width(Length::FillPortion(2)),
+                    ui::muted(
+                        p,
+                        if err.is_empty() {
+                            sv(&e["next_at"])
+                        } else {
+                            err
+                        },
+                        12.0
+                    )
+                    .width(Length::FillPortion(3)),
+                ]
+                .spacing(12)
+                .align_y(Center),
+            )
+            .padding([12, 0]),
+        );
+    }
+    c.into()
+}
+
+fn milestones_view<'a>(s: &'a State, p: ui::P) -> El<'a> {
+    let x = &s.extra;
+    let can_edit = can(s, "contracts", "edit");
+    let mut c = column![
+        ui::tb("Milestones and payments", 16.0).color(p.fg),
+        ui::muted(
+            p,
+            "A payment page is created by the connected payment provider.",
+            12.0
+        ),
+    ]
+    .spacing(4);
+    if x.miles.is_empty() {
+        c = c
+            .push(Space::new().height(8))
+            .push(ui::muted(p, "No milestones yet.", 14.0));
+    }
+    for m in &x.miles {
+        let id = sv(&m["id"]);
+        let state = sv(&m["state"]);
+        let label = state.replace('_', " ");
+        let amount = m["amount_cents"].as_i64().unwrap_or(0) as f64 / 100.0;
+        let due = sv(&m["due"]);
+        let mut r = row![
+            column![
+                ui::tm(sv(&m["title"]), 14.0).color(p.fg),
+                ui::muted(
+                    p,
+                    if due.is_empty() {
+                        "No due date".to_string()
+                    } else {
+                        format!("Due {due}")
+                    },
+                    12.0
+                )
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            ui::tm(format!("{amount:.2}"), 14.0).color(p.fg),
+            ui::badge(label.clone(), ui::status_kind(&label)),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        if can_edit && state != "paid" {
+            r = r
+                .push(
+                    ui::btn(p, ui::K::Out, "Payment page", None, true)
+                        .on_press(Msg::MAct("link".into(), id.clone())),
+                )
+                .push(
+                    ui::btn(p, ui::K::Out, "Check payment", None, true)
+                        .on_press(Msg::MAct("refresh".into(), id.clone())),
+                )
+                .push(
+                    ui::icon_btn(p, "trash", 32.0).on_press(Msg::MAct("delete".into(), id.clone())),
+                );
+        }
+        c = c
+            .push(ui::hline(|p| p.bd))
+            .push(container(r).padding([12, 0]));
+    }
+    if can_edit {
+        c = c.push(Space::new().height(12)).push(
+            row![
+                field(
+                    p,
+                    "Title",
+                    Length::FillPortion(3),
+                    ui::input("Title", &x.m_title).on_input(Msg::MTitle).into()
+                ),
+                field(
+                    p,
+                    "Amount",
+                    Length::FillPortion(1),
+                    ui::input("Amount", &x.m_amount)
+                        .on_input(Msg::MAmount)
+                        .into()
+                ),
+                field(
+                    p,
+                    "Due (YYYY-MM-DD)",
+                    Length::FillPortion(2),
+                    ui::input("Due", &x.m_due).on_input(Msg::MDue).into()
+                ),
+                column![
+                    Space::new().height(22),
+                    ui::btn(p, ui::K::Pri, "Add milestone", Some("plus"), false)
+                        .on_press(Msg::MAdd)
+                ],
+            ]
+            .spacing(8),
+        );
+    }
+    c.into()
+}
+
+// ---------------------------------------------------------------- settings tabs
+
+pub fn own_cards(tab: &str) -> bool {
+    matches!(
+        tab,
+        "users" | "ai" | "usage" | "roles" | "perms" | "notif" | "integrations"
+    )
+}
+
+fn th_row<'a>(p: ui::P, cols: Vec<(&str, Length)>) -> El<'a> {
+    let mut r = row![].spacing(12).align_y(Center);
+    for (l, w) in cols {
+        r = r.push(container(ui::tm(l.to_string(), 14.0).color(p.mfg)).width(w));
+    }
+    container(r)
+        .padding([10, 20])
+        .width(Length::Fill)
+        .style(hdr_bg2())
+        .into()
+}
+
+fn set_card<'a>(p: ui::P, title: &str, sub: &str, body: El<'a>) -> El<'a> {
+    card(column![
+        head(p, title, sub, vec![]),
+        ui::hline(|p| p.bd),
+        container(body).padding(20).width(Length::Fill),
+    ])
+}
+
+pub fn settings_tab(s: &State) -> Option<El<'_>> {
+    let p = ui::pal_of(s.dark);
+    let manage = can(s, "settings", "manage");
+    Some(match s.set.tab.as_str() {
+        "users" => {
+            let mut c = column![
+                head(p, "Users", &format!("{} users", s.set.users.len()), vec![]),
+                ui::hline(|p| p.bd),
+                th_row(
+                    p,
+                    vec![
+                        ("Name", Length::FillPortion(3)),
+                        ("Email", Length::FillPortion(3)),
+                        ("Role", Length::FillPortion(2)),
+                        ("Status", Length::FillPortion(2)),
+                        ("Actions", Length::Fixed(130.0)),
+                    ]
+                ),
+            ];
+            for u in &s.set.users {
+                let id = sv(&u["id"]);
+                let active = u["active"] == true;
+                let name = sv(&u["name"]);
+                let st = if active { "Active" } else { "Switched off" };
+                let mut act = row![].width(130);
+                if manage {
+                    act = act.push(
+                        ui::btn(
+                            p,
+                            ui::K::Out,
+                            if active { "Switch off" } else { "Switch on" },
+                            None,
+                            true,
+                        )
+                        .on_press(Msg::UserActive(id, !active)),
+                    );
+                }
+                let line = row![
+                    container(
+                        row![ui::avatar(&name, 32.0), ui::tm(name, 14.0).color(p.fg)]
+                            .spacing(10)
+                            .align_y(Center)
+                    )
+                    .width(Length::FillPortion(3)),
+                    container(ui::t(sv(&u["email"]), 14.0).color(p.fg))
+                        .width(Length::FillPortion(3)),
+                    container(ui::t(sv(&u["role"]), 14.0).color(p.fg))
+                        .width(Length::FillPortion(2)),
+                    container(ui::badge(st.to_string(), ui::status_kind(st)))
+                        .width(Length::FillPortion(2)),
+                    act,
+                ]
+                .spacing(12)
+                .align_y(Center);
+                c = c
+                    .push(container(line).padding([14, 20]))
+                    .push(ui::hline(|p| p.bd));
+            }
+            let mut out = column![card(c)].spacing(16);
+            if manage {
+                let roles: Vec<String> = s.set.roles["roles"]
+                    .as_array()
+                    .map(|a| a.iter().map(|r| sv(&r["name"])).collect())
+                    .unwrap_or_default();
+                let mut f = column![row![
+                    field(
+                        p,
+                        "Name",
+                        Length::FillPortion(3),
+                        ui::input("Name", &s.set.inv_name)
+                            .on_input(Msg::InvName)
+                            .into()
+                    ),
+                    field(
+                        p,
+                        "Email",
+                        Length::FillPortion(3),
+                        ui::input("Email", &s.set.inv_email)
+                            .on_input(Msg::InvEmail)
+                            .into()
+                    ),
+                    field(
+                        p,
+                        "Role",
+                        Length::FillPortion(2),
+                        ui::pick(roles, s.set.inv_role.clone(), Msg::InvRole)
+                            .placeholder("Role")
+                            .width(Length::Fill)
+                            .into()
+                    ),
+                    column![
+                        Space::new().height(22),
+                        ui::btn(p, ui::K::Pri, "Add user", Some("plus"), false)
+                            .on_press(Msg::Invite)
+                    ],
+                ]
+                .spacing(12)]
+                .spacing(10);
+                if !s.set.inv_code.is_empty() {
+                    f = f.push(
+                        ui::t(
+                            format!("Invite code (shown once, works 7 days): {}", s.set.inv_code),
+                            14.0,
+                        )
+                        .color(p.fg),
+                    );
+                }
+                out = out.push(set_card(
+                    p,
+                    "Add user",
+                    "The person signs in with the invite code.",
+                    f.into(),
+                ));
+            }
+            out.into()
+        }
+        "ai" => {
+            let custom = s.set.prompt["isDefault"] != true;
+            let provider = set_card(
+                p,
+                "AI provider",
+                "The assistant answers through your connected AI text provider.",
+                ui::btn(p, ui::K::Out, "Open Integrations", Some("cog"), true)
+                    .on_press(Msg::Tab("integrations".into()))
+                    .into(),
+            );
+            let fields = SETTING_FIELDS
+                .iter()
+                .find(|(k, _)| *k == "ai")
+                .map(|(_, f)| *f)
+                .unwrap_or(&[]);
+            let mut fr = row![].spacing(16);
+            for (k, l) in fields {
+                let kk = k.to_string();
+                let t = ui::input(l, s.set.values.get(*k).map(|x| x.as_str()).unwrap_or(""));
+                fr = fr.push(field(
+                    p,
+                    l,
+                    Length::Fill,
+                    if manage {
+                        t.on_input(move |v| Msg::SetField(kk.clone(), v)).into()
+                    } else {
+                        t.into()
+                    },
+                ));
+            }
+            let resp = set_card(
+                p,
+                "AI response settings",
+                "Model and monthly limit.",
+                column![
+                    fr,
+                    ui::btn(p, ui::K::Pri, "Save", None, false).on_press(Msg::SetSave)
+                ]
+                .spacing(12)
+                .into(),
+            );
+            let mut pr = column![
+                row![
+                    ui::badge(
+                        if custom {
+                            "Custom".into()
+                        } else {
+                            "Default".into()
+                        },
+                        if custom { ui::BK::Info } else { ui::BK::Mut }
+                    ),
+                    ui::muted(p, "System prompt used by the assistant", 12.0),
+                ]
+                .spacing(8)
+                .align_y(Center),
+                ui::input("System prompt", &s.set.prompt_text).on_input(Msg::PromptEdit),
+            ]
+            .spacing(10);
+            if can(s, "assistant", "manage") {
+                pr = pr.push(
+                    row![
+                        ui::btn(p, ui::K::Pri, "Save prompt", None, false)
+                            .on_press(Msg::PromptSave),
+                        ui::btn(p, ui::K::Out, "Reset to default", None, false)
+                            .on_press(Msg::PromptReset),
+                    ]
+                    .spacing(8),
+                );
+            }
+            let prompt = set_card(
+                p,
+                "Default system prompt",
+                "Edit what the assistant is told before every chat.",
+                pr.into(),
+            );
+            // chat
+            let x = &s.extra;
+            let mut ch = column![].spacing(8);
+            if x.chat.is_empty() {
+                ch = ch.push(ui::muted(p, "No messages yet.", 14.0));
+            }
+            for m in &x.chat {
+                let me = sv(&m["role"]) == "user";
+                let bubble = container(ui::t(sv(&m["content"]), 14.0).color(if me {
+                    iced::Color::WHITE
+                } else {
+                    p.fg
+                }))
+                .padding([8, 12])
+                .max_width(520)
+                .style(move |_: &Theme| container::Style {
+                    background: Some(iced::Background::Color(if me { p.pri } else { p.mutc })),
+                    border: iced::border::rounded(10),
+                    ..Default::default()
+                });
+                ch = ch.push(if me {
+                    row![Space::new().width(Length::Fill), bubble]
+                } else {
+                    row![bubble, Space::new().width(Length::Fill)]
+                });
+            }
+            ch = ch.push(
+                row![
+                    ui::input("Write a message", &x.chat_in)
+                        .on_input(Msg::ChatIn)
+                        .on_submit(Msg::ChatSend)
+                        .width(Length::Fill),
+                    ui::btn(
+                        p,
+                        ui::K::Pri,
+                        if x.busy { "Waiting..." } else { "Send" },
+                        Some("send"),
+                        false
+                    )
+                    .on_press_maybe((!x.busy).then_some(Msg::ChatSend)),
+                    ui::btn(p, ui::K::Out, "Clear", None, false).on_press(Msg::ChatClear),
+                ]
+                .spacing(8),
+            );
+            let chat = set_card(
+                p,
+                "Chat with the assistant",
+                "Ask for help with your records.",
+                ch.into(),
+            );
+            column![provider, resp, prompt, chat].spacing(16).into()
+        }
+        "usage" => {
+            let kp = kpis(
+                p,
+                vec![
+                    (
+                        "Input tokens (30 days)",
+                        sv(&s.set.usage["last30"]["input"]),
+                        "chart",
+                    ),
+                    (
+                        "Output tokens (30 days)",
+                        sv(&s.set.usage["last30"]["output"]),
+                        "sparkle",
+                    ),
+                ],
+            );
+            let mut c = column![
+                head(p, "Recent requests", "Latest assistant calls.", vec![]),
+                ui::hline(|p| p.bd),
+                th_row(
+                    p,
+                    vec![
+                        ("When", Length::FillPortion(3)),
+                        ("Model", Length::FillPortion(3)),
+                        ("Input", Length::FillPortion(1)),
+                        ("Output", Length::FillPortion(1))
+                    ]
+                ),
+            ];
+            for r in s.set.usage["rows"].as_array().cloned().unwrap_or_default() {
+                c = c
+                    .push(
+                        container(
+                            row![
+                                container(ui::t(sv(&r["at"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(3)),
+                                container(ui::t(sv(&r["model"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(3)),
+                                container(ui::t(sv(&r["input"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(1)),
+                                container(ui::t(sv(&r["output"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(1)),
+                            ]
+                            .spacing(12),
+                        )
+                        .padding([12, 20]),
+                    )
+                    .push(ui::hline(|p| p.bd));
+            }
+            column![kp, card(c)].spacing(16).into()
+        }
+        "roles" => {
+            let mut c = column![
+                head(p, "Roles", "Built-in roles cannot be removed.", vec![]),
+                ui::hline(|p| p.bd),
+                th_row(
+                    p,
+                    vec![
+                        ("Role", Length::FillPortion(3)),
+                        ("Type", Length::FillPortion(2)),
+                        ("Users", Length::FillPortion(1)),
+                        ("Actions", Length::Fixed(110.0))
+                    ]
+                ),
+            ];
+            for r in s.set.roles["roles"].as_array().cloned().unwrap_or_default() {
+                let rid = sv(&r["id"]);
+                let builtin = r["builtin"] == true;
+                let mut act = row![].width(110);
+                if !builtin && manage {
+                    act = act.push(
+                        ui::btn(p, ui::K::Des, "Delete", Some("trash"), true)
+                            .on_press(Msg::RoleDel(rid)),
+                    );
+                }
+                c = c
+                    .push(
+                        container(
+                            row![
+                                container(ui::tm(sv(&r["name"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(3)),
+                                container(ui::badge(
+                                    if builtin {
+                                        "Built in".into()
+                                    } else {
+                                        "Custom".into()
+                                    },
+                                    ui::BK::Mut
+                                ))
+                                .width(Length::FillPortion(2)),
+                                container(ui::t(sv(&r["users"]), 14.0).color(p.fg))
+                                    .width(Length::FillPortion(1)),
+                                act,
+                            ]
+                            .spacing(12)
+                            .align_y(Center),
+                        )
+                        .padding([14, 20]),
+                    )
+                    .push(ui::hline(|p| p.bd));
+            }
+            let mut out = column![card(c)].spacing(16);
+            if manage {
+                out = out.push(set_card(
+                    p,
+                    "Create role",
+                    "Set what the role can do on the Permissions tab.",
+                    row![
+                        ui::input("New role name", &s.set.new_role)
+                            .on_input(Msg::NewRole)
+                            .width(Length::Fill),
+                        ui::btn(p, ui::K::Pri, "Create role", Some("plus"), false)
+                            .on_press(Msg::RoleAdd),
+                    ]
+                    .spacing(8)
+                    .into(),
+                ));
+            }
+            out.into()
+        }
+        "perms" => {
+            let mut out = column![].spacing(16);
+            for r in s.set.roles["roles"].as_array().cloned().unwrap_or_default() {
+                let rid = sv(&r["id"]);
+                let builtin = r["builtin"] == true;
+                let mut hd = row![Space::new().width(Length::FillPortion(3))].spacing(4);
+                for (_, l) in shared::perms::PERM_ACT {
+                    hd = hd.push(
+                        container(ui::tm(*l, 12.0).color(p.mfg))
+                            .width(Length::FillPortion(1))
+                            .center_x(Length::FillPortion(1)),
+                    );
+                }
+                let mut m = column![hd].spacing(0);
+                for (res, label) in shared::perms::PERM_RES {
+                    let mut rr =
+                        row![container(ui::t(*label, 14.0).color(p.fg))
+                            .width(Length::FillPortion(3))]
+                        .align_y(Center);
+                    for (act, _) in shared::perms::PERM_ACT {
+                        let on = r["perms"][*res]
+                            .as_array()
+                            .map(|a| a.iter().any(|x| x.as_str() == Some(act)))
+                            .unwrap_or(false);
+                        let (rid2, res2, act2) = (rid.clone(), res.to_string(), act.to_string());
+                        let cb = ui::check(on);
+                        rr = rr.push(
+                            container(if builtin || !manage {
+                                cb
+                            } else {
+                                cb.on_toggle(move |v| {
+                                    Msg::PermToggle(rid2.clone(), res2.clone(), act2.clone(), v)
+                                })
+                            })
+                            .width(Length::FillPortion(1))
+                            .center_x(Length::FillPortion(1)),
+                        );
+                    }
+                    m = m
+                        .push(ui::hline(|p| p.bd))
+                        .push(container(rr).padding([8, 0]));
+                }
+                if !builtin && manage {
+                    m = m.push(Space::new().height(12)).push(
+                        row![
+                            ui::btn(p, ui::K::Pri, "Save permissions", None, false)
+                                .on_press(Msg::RoleSave(rid.clone())),
+                            ui::btn(p, ui::K::Out, "Delete role", Some("trash"), false)
+                                .on_press(Msg::RoleDel(rid)),
+                        ]
+                        .spacing(8),
+                    );
+                }
+                out = out.push(set_card(
+                    p,
+                    &sv(&r["name"]),
+                    &format!(
+                        "{} users{}",
+                        sv(&r["users"]),
+                        if builtin {
+                            " · built in, cannot be changed"
+                        } else {
+                            ""
+                        }
+                    ),
+                    m.into(),
+                ));
+            }
+            out.into()
+        }
+        "notif" => {
+            let mut c = column![].spacing(0);
+            for (k, l) in NOTIF_FIELDS {
+                let kk = k.to_string();
+                let on = s.set.values.get(*k).map(|v| v == "true").unwrap_or(false);
+                c = c.push(ui::hline(|p| p.bd)).push(
+                    container(
+                        row![
+                            ui::t(*l, 14.0).color(p.fg).width(Length::Fill),
+                            ui::check(on).on_toggle(move |v| Msg::SetBool(kk.clone(), v)),
+                        ]
+                        .align_y(Center),
+                    )
+                    .padding([14, 0]),
+                );
+            }
+            c = c
+                .push(Space::new().height(12))
+                .push(ui::btn(p, ui::K::Pri, "Save", None, false).on_press(Msg::SetSave));
+            set_card(
+                p,
+                "Notifications",
+                "Choose which events tell you.",
+                c.into(),
+            )
+        }
+        _ => return None,
+    })
+}

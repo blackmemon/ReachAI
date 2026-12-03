@@ -1,0 +1,29 @@
+[package]
+name = "gateway"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "reachai-server"
+path = "src/main.rs"
+
+[dependencies]
+shared = { path = "../shared" }
+backend = { path = "../backend" }
+configs = { path = "../configs" }
+database = { path = "../database" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
+url = "2"
