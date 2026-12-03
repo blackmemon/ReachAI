@@ -21,6 +21,27 @@ thread_local! {
     static BUFFER: RefCell<String> = RefCell::new(String::new());
     static REPLAY: Cell<bool> = Cell::new(false);
     static INSTALLED: Cell<bool> = Cell::new(false);
+    static DENIED: Cell<bool> = Cell::new(false);
+}
+
+/// True once if the last paste could not read the clipboard (permission refused, no clipboard API, or
+/// no answer within 1.5 s). The flag is cleared by reading it. The app shows a message for it.
+pub fn take_paste_denied() -> bool {
+    DENIED.with(|d| d.replace(false))
+}
+
+/// Reads the clipboard text, or None if the browser refuses or does not answer in time.
+async fn read_text_with_timeout() -> Option<String> {
+    let read = call("readText", None)?;
+    let win = web_sys::window()?;
+    let timeout = js_sys::Promise::new(&mut |resolve, _reject| {
+        let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 1500);
+    });
+    let race = js_sys::Promise::race(&js_sys::Array::of2(&read, &timeout));
+    wasm_bindgen_futures::JsFuture::from(race)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
 }
 
 struct Web;
@@ -84,12 +105,9 @@ fn install_paste_listener() {
         init.set_cancelable(true);
         init.set_composed(true);
         wasm_bindgen_futures::spawn_local(async move {
-            if let Some(p) = call("readText", None) {
-                if let Ok(v) = wasm_bindgen_futures::JsFuture::from(p).await {
-                    if let Some(t) = v.as_string() {
-                        BUFFER.with(|b| *b.borrow_mut() = t);
-                    }
-                }
+            match read_text_with_timeout().await {
+                Some(t) => BUFFER.with(|b| *b.borrow_mut() = t),
+                None => DENIED.with(|d| d.set(true)),
             }
             // Replay the key press. Winit reads the modifier keys from each event, and it reports the
             // key before a modifier change, so the Control (or Meta) key goes first: the real key-up

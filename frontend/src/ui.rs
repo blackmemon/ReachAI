@@ -485,12 +485,7 @@ pub fn drawer_s(th: &Theme) -> container::Style {
             width: 1.0,
             radius: border::radius(0),
         },
-        shadow: Shadow {
-            // no blur: the software renderer is very slow with large blurred shadows
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.12 }),
-            offset: Vector::new(-2.0, 0.0),
-            blur_radius: 0.0,
-        },
+        shadow: Shadow::default(),
         text_color: None,
         snap: true,
     }
@@ -504,11 +499,7 @@ pub fn modal_s(th: &Theme) -> container::Style {
             width: 1.0,
             radius: border::radius(14),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.4 } else { 0.16 }),
-            offset: Vector::new(0.0, 3.0),
-            blur_radius: 0.0,
-        },
+        shadow: Shadow::default(),
         text_color: None,
         snap: true,
     }
@@ -744,11 +735,7 @@ pub fn menu_style(th: &Theme) -> iced::overlay::menu::Style {
         text_color: p.fg,
         selected_text_color: p.fg,
         selected_background: Background::Color(p.mutc),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 0.0,
-        },
+        shadow: Shadow::default(),
     }
 }
 pub fn pick<'a, T, L, V, M>(

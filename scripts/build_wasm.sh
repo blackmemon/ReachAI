@@ -3,17 +3,28 @@
 #   public bundle -> $OUT/public  (served at /)
 #   app bundle    -> $OUT/app     (served at /app/ only with a session)
 # Needs: the wasm32-unknown-unknown target of the SAME rustc version, and wasm-bindgen-cli matching Cargo.lock.
-# Optional: wasm-opt, brotli.
+# Needs: wasm-opt (binaryen), e.g. `npm install -g binaryen`. Set SKIP_WASM_OPT=1 to build without it (slower code).
+# Optional: brotli.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
+if [ -z "${SKIP_WASM_OPT:-}" ] && ! command -v wasm-opt >/dev/null; then
+  echo "ERROR: wasm-opt (binaryen) is not installed. Install it (npm install -g binaryen) or set SKIP_WASM_OPT=1." >&2
+  exit 1
+fi
 rm -rf "$OUT"; mkdir -p "$OUT/public" "$OUT/app"
 cargo build --release -p frontend --target wasm32-unknown-unknown
 T="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
 for pair in "reachai-public:public:/" "reachai-app:app:/app/"; do
   IFS=: read -r bin dir base <<< "$pair"
   wasm-bindgen --target web --no-typescript --out-dir "$OUT/$dir" --out-name "$bin" "$T/$bin.wasm"
-  if command -v wasm-opt >/dev/null; then wasm-opt -O3 -o "$OUT/$dir/${bin}_bg.wasm" "$OUT/$dir/${bin}_bg.wasm"; fi
+  before=$(wc -c < "$OUT/$dir/${bin}_bg.wasm")
+  if [ -z "${SKIP_WASM_OPT:-}" ]; then
+    wasm-opt -O3 -o "$OUT/$dir/${bin}_bg.wasm" "$OUT/$dir/${bin}_bg.wasm"
+    echo "$bin: wasm-opt -O3: $before -> $(wc -c < "$OUT/$dir/${bin}_bg.wasm") bytes"
+  else
+    echo "$bin: $before bytes (wasm-opt skipped)"
+  fi
   # Generated loader (no inline script, so the content security policy stays strict).
   printf "import init from './%s.js';\ninit();\n" "$bin" > "$OUT/$dir/loader.js"
   cat > "$OUT/$dir/index.html" <<HTML

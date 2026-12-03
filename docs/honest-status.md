@@ -97,3 +97,46 @@ Login form: typing, Tab, Shift+Tab, Show/Hide, select all + copy (clipboard read
 
 ### Not verified
 Mac (Cmd+C/V) and other browsers than Chrome; Chrome asks the user for clipboard permission on paste outside the test harness (the test pre-granted it; if refused, paste uses the last text copied inside the app); Enter submitting the record drawers; the secret field in the integration Connect dialog (built with the same helper, not opened); Show/Hide on Create company and Accept invite (same code as Sign in, not opened); Tab order in every dialog and drawer (checked in four screens only); the 768 and 390 px layouts after the shadow change; the touch keyboard.
+
+
+## Follow-up: typing speed, wasm-opt, and the unverified items
+
+### Real cause of the broken drawer and dialog drawing
+It was the shadows, not the damage logic as such. A drawer or dialog shadow is drawn outside its quad, so the tiny-skia partial-redraw regions missed it and left dim or black pieces. With the shadows gone (all `Shadow` values are now `Shadow::default()`; a 1 px border stays) partial redraw draws correctly, so the "always redraw everything" patch of the last pass was removed.
+
+### Typing, scrolling and other slow spots
+Profile (Chrome profiler, function names kept) of typing: the largest cost was in `softbuffer`, which converts the pixel buffer for the canvas with nested iterators (about 40 ms per frame in wasm), then rectangle fills. Fixes, all in `vendor/` and added with `[patch.crates-io]`:
+- `vendor/softbuffer`: the conversion is a plain loop into a pre-sized vector.
+- `vendor/iced_tiny_skia`: small damage regions are drawn on their own; if there are more than 4 regions or they cover more than 30% of the window, one full redraw is used (drawing walks every item once per region, so a scrolled table with hundreds of regions was very slow).
+- Phone width: the Actions column scrolls with the row again (the frozen column left the middle with no width at 390 px).
+View rebuilding on every key press and very wide rows did not show up in the profile, so they were not changed.
+
+### Measured (headless Chrome, software renderer, 521 people, 1440x900, median of 5 runs, release build)
+"first" = median ms from the input event to the next repaint (`scripts/perf.py`). The older two columns come from the same script on those builds, 5 runs each. The last pass's single-run numbers are in the section above.
+
+| Case | Last pass (full redraw), 5 runs | Now, wasm-opt -O3 | Now, no wasm-opt |
+|---|---|---|---|
+| Open People page | 99 | 30 | 46 |
+| Type 6 characters in search | 132 | 33 | 30 |
+| Open Add person drawer | 142 | 8 | 6 |
+| Open Import dialog | 130 | 13 | 9 |
+| Scroll table, 10 wheel steps | 98 | 49 | 75 |
+
+Typing target (60 ms or better): met, about 33 ms. The "now, no wasm-opt" column was measured on the build just before the phone-table fix; the other columns are on their own builds. The numbers show the machine noise of about +-10 ms; the long-task counter reads 0 because frames are now under 50 ms.
+
+### wasm-opt
+Installed with `npm install -g binaryen` (wasm-opt 132). `scripts/build_wasm.sh` now stops with a clear message if it is missing (set `SKIP_WASM_OPT=1` to build without it) and prints sizes. `-O3` made the app bundle 7.42 MB to 6.04 MB (-19%) and the public bundle 6.38 MB to 5.23 MB (-18%). It did not make the code faster in these tests (the differences above are within noise); the gain is size. `wasm-opt` takes about 5 minutes here.
+
+### Tested in a real browser (headless Chrome, screenshots read)
+- Enter submits: task dialog (task created, "Saved.") and Add person drawer (person created, 522 records). Both test records were deleted afterwards.
+- Show/Hide on Create company and Accept invite: works, and the field is hidden again after switching tab. Integration Connect dialog (email provider, API key): masked, Show/Hide works, typing works.
+- Tab order, checked by typing a number into each field: Sign in, Create company, Accept invite, Settings Profile (with the password fields), Add person drawer, task dialog (selects are skipped, text fields in visual order), meeting drawer, template editor.
+- Paste without clipboard permission (no permission granted): no freeze; the message "Paste is blocked. Allow clipboard access for this site in the browser..." appears and typing continues. The paste has a 1.5 s limit, so a permission prompt that is never answered cannot hang it.
+- Layouts at 390 and 768 px after the shadow change: People page, Add person drawer, Filter drawer, task dialog at both widths; Import dialog at 390 px only. All fit; the People table at 390 px scrolls sideways again.
+- Drawers and dialogs after typing, opening and closing, dropdown menus (drawer status list, Import column list), Import dialog (open, file chosen, column step, check), Filter drawer: drew correctly with partial redraw.
+
+### Known issue found
+Escape while a dropdown menu is open also closes the drawer or dialog behind it (the menu does not tell the app that it is open).
+
+### Not verified
+Mac (Cmd+C/V) and any browser other than Chrome; a real (not headless) Chrome permission prompt; Tab order in the Filter drawer, Add contacts dialog, sequence step form, domain checker and the Edit (not Add) drawers; Enter in the meeting drawer and template editor; Import dialog at 768 px; the speed on real hardware or with a GPU; the `-O3` effect on other machines.

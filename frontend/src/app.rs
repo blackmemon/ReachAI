@@ -259,6 +259,8 @@ enum Msg {
     TabKey(bool),
     /// Escape: close the dialog, the filter drawer or the open drawer.
     EscKey,
+    /// Ctrl/Cmd+V pressed: tell the user if the browser refused clipboard access.
+    PasteKey,
     AcSeqs(Result<Value, String>),
     AcPeople(Result<Value, String>),
     AcSeq(String),
@@ -405,6 +407,11 @@ fn subscription(_s: &State) -> iced::Subscription<Msg> {
             key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
             ..
         }) => Some(Msg::EscKey),
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character(c),
+            modifiers,
+            ..
+        }) if modifiers.command() && c.as_str().eq_ignore_ascii_case("v") => Some(Msg::PasteKey),
         _ => None,
     })
 }
@@ -1153,6 +1160,16 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
             } else {
                 iced::widget::operation::focus_next()
             };
+        }
+        Msg::PasteKey =>
+        {
+            #[cfg(target_arch = "wasm32")]
+            if window_clipboard::take_paste_denied() {
+                err(
+                    s,
+                    "Paste is blocked. Allow clipboard access for this site in the browser (lock icon next to the address), then try again.".into(),
+                );
+            }
         }
         Msg::EscKey => {
             if !matches!(s.dialog, Dialog::None) {
@@ -3314,6 +3331,13 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             iced::alignment::Horizontal::Right
         }));
     // The Actions column is frozen on the right edge (always visible, like the frozen name column).
+    // On a phone there is no room for it, so it scrolls with the row.
+    let act_head: El = if phone() {
+        right_head = right_head.push(act_head);
+        Space::new().into()
+    } else {
+        act_head.into()
+    };
     let mut acts = column![
         container(act_head).height(HEAD_H).center_y(HEAD_H),
         ui::hline(|p| p.bd)
@@ -3451,7 +3475,11 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         })
         .height(ROW_H - 1.0)
         .center_y(ROW_H - 1.0));
-        acts = acts.push(column![act_cell, ui::hline(|p| p.bd)]);
+        if phone() {
+            rr = rr.push(act_cell);
+        } else {
+            acts = acts.push(column![act_cell, ui::hline(|p| p.bd)]);
+        }
         right = right.push(column![rr, ui::hline(|p| p.bd)]);
     }
     let lw = chk_w + name_w;
@@ -3464,7 +3492,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             ))
             .style(ui::scroll_style)
             .width(Length::Fill),
-        container(column![acts, Space::new().height(36)]).width(act_w)
+        container(column![acts, Space::new().height(36)]).width(if phone() { 0.0 } else { act_w })
     ];
 
     let mut foot_l = format!(

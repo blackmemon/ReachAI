@@ -51,6 +51,7 @@ enum Msg {
     Theme,
     CookieOk,
     TabKey(bool),
+    PasteKey,
     ShowPw,
 }
 
@@ -77,6 +78,11 @@ fn subscription(_s: &State) -> iced::Subscription<Msg> {
             modifiers,
             ..
         }) => Some(Msg::TabKey(modifiers.shift())),
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character(c),
+            modifiers,
+            ..
+        }) if modifiers.command() && c.as_str().eq_ignore_ascii_case("v") => Some(Msg::PasteKey),
         _ => None,
     })
 }
@@ -114,6 +120,13 @@ fn boot() -> (State, Task<Msg>) {
 fn update(s: &mut State, m: Msg) -> Task<Msg> {
     match m {
         Msg::ShowPw => s.show_pw = !s.show_pw,
+        Msg::PasteKey =>
+        {
+            #[cfg(target_arch = "wasm32")]
+            if window_clipboard::take_paste_denied() {
+                s.error = "Paste is blocked. Allow clipboard access for this site in the browser (lock icon next to the address), then try again.".into();
+            }
+        }
         Msg::Tab(t) => {
             s.show_pw = false;
             s.tab = t;

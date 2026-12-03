@@ -173,11 +173,7 @@ pub fn present(
         }
     };
 
-    // PATCH (ReachAI): with the browser surface, partial redraws left parts of drawers and dialogs
-    // dimmed or black after typing. Always redraw the whole surface instead of the damaged parts.
-    let force_full = cfg!(target_arch = "wasm32");
     let damage = last_layers
-        .filter(|_| !force_full)
         .and_then(|last_layers| {
             (surface.background_color == background_color).then(|| {
                 damage::diff(
@@ -198,10 +194,16 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let full = Rectangle::with_size(viewport.logical_size());
+        let damage = damage::group(damage, full);
+        // PATCH (ReachAI): drawing walks every item of every layer once per damage region, so many
+        // regions (a scrolled table) or a large damaged area cost more than one full redraw.
+        let area: f32 = damage.iter().map(|r| r.width * r.height).sum();
+        let damage = if damage.len() > 4 || area > 0.3 * full.width * full.height {
+            vec![full]
+        } else {
+            damage
+        };
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),

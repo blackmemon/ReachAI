@@ -10,11 +10,12 @@ from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8080")
 
-def run(steps, out, path="/", viewport=(1440, 900), login=False):
+def run(steps, out, path="/", viewport=(1440, 900), login=False, grant=True):
     with sync_playwright() as p:
         b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
         ctx = b.new_context(viewport={"width": viewport[0], "height": viewport[1]})
-        ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
+        if grant:
+            ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
         if login:
             e, pw = demo_login()
             assert ctx.request.post(BASE + "/api/auth/login", data={"email": e, "password": pw}).ok

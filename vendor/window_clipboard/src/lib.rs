@@ -51,6 +51,9 @@ mod platform;
 #[path = "platform/dummy.rs"]
 mod platform;
 
+#[cfg(target_arch = "wasm32")]
+pub use platform::take_paste_denied;
+
 use raw_window_handle::HasDisplayHandle;
 use std::error::Error;
 

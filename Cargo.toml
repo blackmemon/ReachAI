@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/window_clipboard", "vendor/iced_tiny_skia"]
+exclude = ["vendor/window_clipboard", "vendor/softbuffer", "vendor/iced_tiny_skia"]
 members = ["configs", "database", "shared", "backend", "gateway", "query_engine", "cli", "frontend", "tests"]
 
 [workspace.package]
@@ -25,7 +25,9 @@ opt-level = 3
 # Browser clipboard: window_clipboard 0.5.1 has no web backend, so a patched copy is used.
 [patch.crates-io]
 window_clipboard = { path = "vendor/window_clipboard" }
-# Browser drawing: tiny-skia partial redraws glitched, so a patched copy always redraws everything.
+# Faster pixel copy to the canvas in the browser (see vendor/softbuffer/src/backends/web.rs).
+softbuffer = { path = "vendor/softbuffer" }
+# Redraw only small damaged areas; a large or scattered change redraws the whole surface (vendor/iced_tiny_skia/src/window/compositor.rs).
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 [profile.release]
