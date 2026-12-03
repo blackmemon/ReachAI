@@ -3045,7 +3045,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     for (i, c) in cols.iter().enumerate().skip(1) {
         right_head = right_head.push(sort_btn(c, widths[i], 12.0));
     }
-    right_head = right_head.push(
+    let act_head = (
         container(ui::tm("Actions", 12.0).color(p.mfg))
             .width(act_w)
             .padding(iced::Padding {
@@ -3060,8 +3060,13 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                 iced::alignment::Horizontal::Left
             } else {
                 iced::alignment::Horizontal::Right
-            }),
+            })
     );
+    // The Actions column is frozen on the right edge (always visible, like the frozen name column).
+    let mut acts = column![
+        container(act_head).height(HEAD_H).center_y(HEAD_H),
+        ui::hline(|p| p.bd)
+    ];
     let mut right = column![
         container(right_head).height(HEAD_H).center_y(HEAD_H),
         ui::hline(|p| p.bd)
@@ -3149,7 +3154,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                     .center_y(ROW_H - 1.0),
             );
         }
-        rr = rr.push(
+        let act_cell = (
             container(if o.seq_actions {
                 let st = r.data.get("status").map(sv).unwrap_or_default();
                 let mut b = row![ui::btn(p, ui::K::Out, "Open", None, true)
@@ -3191,8 +3196,9 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                 left: 12.0,
             })
             .height(ROW_H - 1.0)
-            .center_y(ROW_H - 1.0),
+            .center_y(ROW_H - 1.0)
         );
+        acts = acts.push(column![act_cell, ui::hline(|p| p.bd)]);
         right = right.push(column![rr, ui::hline(|p| p.bd)]);
     }
     let lw = chk_w + name_w;
@@ -3204,7 +3210,8 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                 scrollable::Scrollbar::default()
             ))
             .style(ui::scroll_style)
-            .width(Length::Fill)
+            .width(Length::Fill),
+        container(column![acts, Space::new().height(36)]).width(act_w)
     ];
 
     let mut foot_l = format!(
