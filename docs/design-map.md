@@ -106,12 +106,12 @@ Reference screenshots: `docs/design-referrence/shots/<page>.png`. App screenshot
 
 | Page | Reference screenshot | Status | What changed / what still differs |
 |---|---|---|---|
-| Dashboard | dashboard.png | done | Stat cards 100 px, mini lists with View all, shared shell sizes. |
-| People | people.png | done | Frozen name column, link columns, Industry column, Import/Add/Export/Filter row. Profile panel not built. |
-| Companies | companies.png | done | Reference column order, square tiles. |
-| Tasks | tasks.png | done (layout) | Chips, columns, tight layout. Status names stay Open/Done (tests depend on them). |
-| Lists | lists.png | done (layout) | People/Company lists pill, description sub-line. |
-| Enrichment | enrichment.png | done (layout) | Tabs, custom columns, Edit action. |
+| Dashboard | dashboard.png, app-dashboard.png (+ -dark, -768, -390) | done | Stat cards and mini lists match. Task rows now show the task type as the sub-line, like the reference. 390 px: badges no longer squeezed. 1-3 px offsets inside cards remain. |
+| People | people.png, app-people.png, app-people-profile.png, app-people-filter.png, people-profile.png (reference) | done | Table matches. New: right-side profile panel (avatar, status badge, Edit, Close, 8 tabs, Overview grid with missing-fields note and Enrichment line). Websites show without https://. Filter drawer now one value list per column. Emails, Calls, Conversations, Meetings, Follow-ups, Contracts, Activity tabs only link to their page (no per-person data link). Associated lists not built (no membership data). |
+| Companies | companies.png, app-companies.png | done | Same table changes as People (scheme-less websites, per-column filter drawer). Companies still open the edit drawer, not a profile panel (not built). |
+| Tasks | tasks.png, app-tasks.png, app-tasks-new.png, app-tasks-filter.png | done | Display labels: Open shows Pending, In progress shows In Progress, Done shows Completed; Open/In progress tasks past due show Overdue (red). Due shows as Dec 3. Count chips Pending / In Progress / Completed / Overdue with live counts and Overdue filter. New/Edit task is now a centred two-column dialog. Stored values unchanged. The table scrolls sideways with real data (long company and name values); reference test data was shorter. Not built: Due time, Reminder, Notes (no fields). |
+| Lists | lists.png, app-lists.png, app-lists-detail.png | done | List table and tabs match. Detail now has the members card (empty state: member records are not stored). Share and Find records / CSV upload not built (no data). |
+| Enrichment | enrichment.png, app-enrichment.png | done | Matches (tabs, Missing field chips, Fields found, Edit). Edit opens the record drawer. |
 | Templates | templates.png | done (layout) | Banner, sub text, "used in steps" suffix. |
 | Sequences | sequences.png | partly | List matches. AI card, A/B tests, Analytics tab not built. |
 | Campaigns, Schedule, Reports | own shots | done (layout) | Square tiles, note sub-line, Add button in top bar. |
@@ -157,3 +157,12 @@ Tests: `cargo test --workspace` against a non-superuser database: all test binar
 - Research: Research assistant card (View Prompt, prompt box, Research button, example chips), Companies/Contacts/Lists switch with dropdown filters.
 - Meetings: Booking links, Inbound routing, Analytics, Integrations tabs; Follow-ups: Automation Rules and Analytics tabs; Templates: body editor and preview.
 - Not compared one by one in this pass: Settings tabs, drawers, dialogs, 768/390 px on all pages except Emails, Calls (768), Conversations (768), Dashboard, People, Tasks, Meetings, Follow-ups.
+
+
+## Batch 1 notes (Dashboard, Tasks, People, Companies, Lists, Enrichment)
+
+- Screenshots: light is the default for `scripts/shoot_all.py` (all 21 pages incl. Campaigns, Schedule, Reports, Settings, Help); `DARK=1` adds `-dark`; widths 768 and 390 add `-768` / `-390`. At 768 and 390 the sidebar is a menu, so those shots are dark (the theme button is not reachable by the script). Settings tabs are not yet scripted (Batch 4).
+- Reference screenshots are dark only; light was checked for layout, not compared pixel by pixel.
+- Shared changes made in this batch: table card title spacing and bottom padding, scheme-less website display, phone layout of the table header (search fills the row, chips scroll), per-column filter drawer, orange Offer sent badge from the earlier pass.
+- Decisions: Pending count includes overdue tasks (it counts stored Open); Companies keep the edit drawer; People profile tabs other than Overview point to their page instead of showing partial data; the old Column/Condition/Value builder stays under "Advanced condition" so no filter operator is lost.
+- Not built, no data (added): Tasks Due time / Reminder / Notes; People associated lists, per-person emails/calls/meetings/etc.; Companies profile panel; Lists Share, Find records, CSV upload into a list, real member rows.

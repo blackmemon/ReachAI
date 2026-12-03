@@ -260,6 +260,7 @@ enum Msg {
     Search(String),
     RunSearch,
     FCol(String),
+    FilterPick(String, String),
     FOp(String),
     FVal(String),
     AddFilter,
@@ -554,6 +555,17 @@ fn kpi_loads(s: &State, page: &str) -> Task<Msg> {
             move |r| Msg::Kpi(k.clone(), r),
         ));
     }
+    if page == "tasks" {
+        let body = json!({"page": 1, "page_size": 1, "search": "", "sort": [],
+            "filters": [{"col": "due", "op": "lt", "value": today_iso()},
+                        {"col": "status", "op": "in", "value": "Open,In progress"}]});
+        v.push(Task::perform(
+            s.api
+                .clone()
+                .call("POST", "/api/records/tasks/query".to_string(), Some(body)),
+            |r| Msg::Kpi("tasks:due:overdue".into(), r),
+        ));
+    }
     Task::batch(v)
 }
 
@@ -756,6 +768,18 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
             return load_table(s);
         }
         Msg::FCol(c) => s.tbl.f_col = Some(c),
+        Msg::FilterPick(c, v) => {
+            s.tbl.q.filters.retain(|f| f.col != c);
+            if v != "Any" {
+                s.tbl.q.filters.push(Filter {
+                    col: c,
+                    op: "eq".into(),
+                    value: v,
+                });
+            }
+            s.tbl.q.page = 1;
+            return load_table(s);
+        }
         Msg::FOp(o) => s.tbl.f_op = Some(o),
         Msg::FVal(v) => s.tbl.f_val = v,
         Msg::AddFilter => {
@@ -812,6 +836,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
 
         // ---- record ----
         Msg::Open(id) => {
+            s.ptab = 0;
             return call(
                 s,
                 "GET",
@@ -858,7 +883,18 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::ConvTable(b) => s.conv_table = b,
         Msg::QuickFilter(c, v) => {
             s.tbl.q.filters.clear();
-            if !v.is_empty() {
+            if c == "due" && v == "overdue" {
+                s.tbl.q.filters.push(Filter {
+                    col: "due".into(),
+                    op: "lt".into(),
+                    value: today_iso(),
+                });
+                s.tbl.q.filters.push(Filter {
+                    col: "status".into(),
+                    op: "in".into(),
+                    value: "Open,In progress".into(),
+                });
+            } else if !v.is_empty() {
                 let op = if v.contains(',') { "in" } else { "eq" };
                 s.tbl.q.filters.push(Filter {
                     col: c,
@@ -1928,7 +1964,11 @@ fn view_inner(s: &State) -> El<'_> {
     let drawer_rec = s
         .record
         .as_ref()
-        .filter(|r| r.id.is_none() || s.edit_drawer || !pages::has_detail(&s.page));
+        .filter(|r| {
+            r.id.is_none()
+                || s.edit_drawer
+                || !(pages::has_detail(&s.page) || r.res == "people")
+        });
     if s.fopen && drawer_rec.is_none() {
         iced::widget::stack![
             base,
@@ -1951,6 +1991,23 @@ fn view_inner(s: &State) -> El<'_> {
             .align_right(Length::Fill)
         ]
         .into()
+    } else if let Some(r) = drawer_rec.filter(|r| r.res == "tasks") {
+        // Tasks add/edit is a centred dialog in the artifact, not a side drawer.
+        iced::widget::stack![
+            base,
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(ui::scrim_s),
+            container(
+                container(view_task_dialog(s, r))
+                    .max_width(720)
+                    .style(ui::modal_s)
+            )
+            .center(Length::Fill)
+            .padding(24)
+        ]
+        .into()
     } else if let Some(r) = drawer_rec {
         iced::widget::stack![
             base,
@@ -1964,6 +2021,32 @@ fn view_inner(s: &State) -> El<'_> {
                         Length::Fill
                     } else {
                         Length::Fixed(480.0)
+                    })
+                    .height(Length::Fill)
+                    .style(ui::drawer_s)
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+        ]
+        .into()
+    } else if let Some(r) = s
+        .record
+        .as_ref()
+        .filter(|r| r.res == "people" && r.id.is_some() && !s.edit_drawer)
+    {
+        iced::widget::stack![
+            base,
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(ui::scrim_s),
+            container(
+                container(pages::person_panel(s, r))
+                    .width(if phone() {
+                        Length::Fill
+                    } else {
+                        Length::Fixed(620.0)
                     })
                     .height(Length::Fill)
                     .style(ui::drawer_s)
@@ -2541,6 +2624,15 @@ fn cell<'a>(p: ui::P, c: &shared::Column, v: String, link: bool, o: &TblOpts) ->
         Some((_, sfx)) => format!("{v} {sfx}"),
         None => v,
     };
+    // Websites are shown without the scheme, like the artifact (https://acme.com -> acme.com).
+    let v = if c.kind == ColKind::Url {
+        v.trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string()
+    } else {
+        v
+    };
     let v = if c.kind == ColKind::Date && !o.raw_dates {
         fmt_date(&v, o.short_dates)
     } else {
@@ -2650,6 +2742,32 @@ fn commas(v: &str) -> String {
     out + rest
 }
 
+fn today_iso() -> String {
+    let (y, m, d) = platform::today();
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Tasks: how the stored values are shown (the database keeps Open / In progress / Done).
+/// Open and In progress tasks past their due date show as Overdue.
+fn task_display(key: &str, v: &str, r: &Row) -> String {
+    match key {
+        "due" => fmt_date(v, true),
+        "status" => {
+            let due = r.data.get("due").map(sv).unwrap_or_default();
+            if v != "Done" && !due.is_empty() && due.as_str() < today_iso().as_str() {
+                return "Overdue".into();
+            }
+            match v {
+                "Open" => "Pending".into(),
+                "In progress" => "In Progress".into(),
+                "Done" => "Completed".into(),
+                o => o.to_string(),
+            }
+        }
+        _ => v.to_string(),
+    }
+}
+
 fn fmt_date(v: &str, short: bool) -> String {
     const M: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -2720,7 +2838,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                     .q
                     .filters
                     .iter()
-                    .any(|f| &f.col == col && &f.value == val)
+                    .any(|f| &f.col == col && (&f.value == val || (val == "overdue" && f.op == "lt")))
             };
             cr = cr.push(
                 button(ui::tm(l.clone(), 12.0))
@@ -2729,7 +2847,16 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                     .on_press(Msg::QuickFilter(col.clone(), val.clone())),
             );
         }
-        cr.into()
+        if phone() {
+            scrollable(cr)
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(0).scroller_width(0),
+                ))
+                .width(Length::Fill)
+                .into()
+        } else {
+            cr.into()
+        }
     };
     let mut top = row![column![
         ui::tb(o.title.clone().unwrap_or(res.label.to_string()), 16.0).color(p.fg),
@@ -2781,9 +2908,13 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             .align_y(iced::Alignment::Center)
         )
         .padding([0, 10])
-        .width(360)
+        .width(if phone() {
+            Length::Fill
+        } else {
+            Length::Fixed(360.0)
+        })
         .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0)),
-        Space::new().width(Length::Fill),
+        Space::new().width(if phone() { Length::Shrink } else { Length::Fill }),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
@@ -3005,7 +3136,10 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         ]);
         let mut rr = row![];
         for (i, c) in cols.iter().enumerate().skip(1) {
-            let v = r.data.get(c.key).map(sv).unwrap_or_default();
+            let mut v = r.data.get(c.key).map(sv).unwrap_or_default();
+            if s.tbl.res == "tasks" {
+                v = task_display(c.key, &v, r);
+            }
             let link = o.link_cols.contains(&c.key);
             rr = rr.push(
                 container(cell(p, c, v, link, o))
@@ -3063,9 +3197,9 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     }
     let lw = chk_w + name_w;
     let table = row![
-        container(column![left, Space::new().height(12)]).width(lw),
+        container(column![left, Space::new().height(36)]).width(lw),
         ui::vline(|p| p.bd, Length::Fill),
-        scrollable(right.push(Space::new().height(12)))
+        scrollable(right.push(Space::new().height(36)))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::default()
             ))
@@ -3096,9 +3230,9 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
 
     let mut c = column![
         container(top).padding(iced::Padding {
-            top: 20.0,
+            top: 23.0,
             right: 20.0,
-            bottom: if o.tight { 10.0 } else { 18.0 },
+            bottom: if o.tight { 8.0 } else { 16.0 },
             left: 20.0
         }),
         container(tools).padding([0, 20]),
@@ -3223,6 +3357,90 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         scrollable(container(c).padding(20))
             .style(ui::scroll_style)
             .height(Length::Fill),
+        ui::hline(|p| p.bd),
+        container(foot).padding(16)
+    ]
+    .into()
+}
+
+/// Task dialog: the same fields as the record form, laid out in two columns like the artifact.
+fn view_task_dialog<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
+    let p = ui::pal_of(s.dark);
+    let res = registry::resource("tasks").unwrap();
+    let editable = can(s, res.perm, if r.id.is_some() { "edit" } else { "create" });
+    let field = |key: &'static str| -> El<'a> {
+        let col = res.col(key).unwrap();
+        let val = r.fields.get(key).cloned().unwrap_or_default();
+        let label = format!("{}{}", col.label, if col.required { " *" } else { "" });
+        let input: El = if col.kind == ColKind::Select {
+            let opts: Vec<String> = col.options.iter().map(|o| o.to_string()).collect();
+            ui::pick(opts, if val.is_empty() { None } else { Some(val) }, move |v| {
+                Msg::Edit(key.to_string(), v)
+            })
+            .placeholder("Select")
+            .width(Length::Fill)
+            .into()
+        } else {
+            let t = ui::input(col.label, &val);
+            if editable {
+                t.on_input(move |v| Msg::Edit(key.to_string(), v)).into()
+            } else {
+                t.into()
+            }
+        };
+        column![ui::label(label).color(p.fg), input]
+            .spacing(8)
+            .width(Length::Fill)
+            .into()
+    };
+    let pair = |a: &'static str, b: &'static str| -> El<'a> {
+        if phone() {
+            column![field(a), field(b)].spacing(16).into()
+        } else {
+            row![field(a), field(b)].spacing(16).into()
+        }
+    };
+    let head = container(
+        row![
+            ui::tb(if r.id.is_some() { "Edit task" } else { "New task" }, 16.0)
+                .color(p.fg)
+                .width(Length::Fill),
+            ui::icon_btn(p, "x", 32.0).on_press(Msg::Close)
+        ]
+        .align_y(iced::Alignment::Center),
+    )
+    .padding([0, 20])
+    .height(56)
+    .center_y(56);
+    let body = column![
+        field("task"),
+        pair("type", "contact"),
+        pair("owner", "priority"),
+        pair("due", "status"),
+        pair("company", "created_by"),
+    ]
+    .spacing(16);
+    let mut foot = row![Space::new().width(Length::Fill)]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+    if r.id.is_some() && can(s, res.perm, "delete") {
+        foot = if r.confirm_delete {
+            foot.push(ui::btn(p, ui::K::Des, "Yes, delete", None, false).on_press(Msg::Delete))
+        } else {
+            foot.push(ui::btn(p, ui::K::Out, "Delete", Some("trash"), false).on_press(Msg::AskDelete))
+        };
+    }
+    foot = foot.push(ui::btn(p, ui::K::Out, "Cancel", None, false).on_press(Msg::Close));
+    if editable {
+        foot = foot.push(
+            ui::btn(p, ui::K::Pri, if r.id.is_some() { "Save" } else { "Save task" }, None, false)
+                .on_press(Msg::Save),
+        );
+    }
+    column![
+        head,
+        ui::hline(|p| p.bd),
+        scrollable(container(body).padding(20)).style(ui::scroll_style),
         ui::hline(|p| p.bd),
         container(foot).padding(16)
     ]

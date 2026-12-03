@@ -223,14 +223,21 @@ pub fn page(s: &State) -> Option<El<'_>> {
             s,
             &TblOpts {
                 title: Some("Task manager".into()),
-                chips: {
-                    let mut v = status_chips("tasks", "status", "All");
-                    v.remove(0);
-                    for c in v.iter_mut() {
-                        c.0 = format!("{}:{}", c.0, kc(s, "tasks", "status", &c.2));
-                    }
-                    v
-                },
+                chips: vec![
+                    ("Pending", "status", "Open", "tasks:status:Open"),
+                    ("In Progress", "status", "In progress", "tasks:status:In progress"),
+                    ("Completed", "status", "Done", "tasks:status:Done"),
+                    ("Overdue", "due", "overdue", "tasks:due:overdue"),
+                ]
+                .into_iter()
+                .map(|(l, c, v, k)| {
+                    (
+                        format!("{l}:{}", s.kpi.get(k).copied().unwrap_or(0)),
+                        c.to_string(),
+                        v.to_string(),
+                    )
+                })
+                .collect(),
                 add_label: Some("New task".into()),
                 avatars: Some(false),
                 plain_name: true,
@@ -354,7 +361,7 @@ fn mini_list<'a>(
             .spacing(0),
         )
         .padding([4, 20])
-        .width(Length::FillPortion(2));
+        .width(if phone() { Length::Fill } else { Length::FillPortion(2) });
         let right: El = if st.is_empty() {
             Space::new().into()
         } else {
@@ -365,7 +372,7 @@ fn mini_list<'a>(
             ui::vline(|p| p.bd, Length::Fill),
             container(right)
                 .padding([0, 20])
-                .width(Length::FillPortion(1))
+                .width(if phone() { Length::Shrink } else { Length::FillPortion(1) })
                 .align_x(iced::alignment::Horizontal::Right)
                 .center_y(Length::Fill)
         ]
@@ -393,6 +400,10 @@ fn dash(s: &State, p: ui::P) -> El<'_> {
         ],
     );
     let t = mini_list(p, "Tasks", "tasks", &s.dash_tasks, "task", |r| {
+        let ty = fv(r, "type");
+        if !ty.is_empty() {
+            return ty;
+        }
         let d = fv(r, "due");
         let o = fv(r, "owner");
         match (d.is_empty(), o.is_empty()) {
@@ -780,6 +791,165 @@ fn email_detail<'a>(s: &'a State, r: &'a RecordView, id: &str, p: ui::P) -> El<'
     ])
     .style(ui::scroll_style)
     .width(Length::Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------- person profile panel
+
+/// Right-side profile panel of a person (artifact: header, tabs, Overview grid).
+/// Only Overview has data here; the other tabs point to their page.
+pub fn person_panel<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
+    let p = ui::pal_of(s.dark);
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let (name, company, st) = (f("name"), f("company"), f("status"));
+    let mut hd = row![
+        ui::avatar(&name, 32.0),
+        column![ui::tb(name.clone(), 14.0).color(p.fg), ui::muted(p, company.clone(), 12.0)]
+            .spacing(0),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    if !st.is_empty() {
+        hd = hd.push(ui::badge(st.clone(), ui::status_kind(&st)));
+    }
+    hd = hd.push(Space::new().width(Length::Fill));
+    if can(s, "people", "edit") {
+        hd = hd.push(
+            ui::btn(p, ui::K::Out, "Edit", Some("edit"), true).on_press(Msg::EditDrawer(true)),
+        );
+    }
+    hd = hd.push(ui::btn(p, ui::K::Out, "Close", None, true).on_press(Msg::Close));
+    let names = [
+        "Overview",
+        "Emails",
+        "Calls",
+        "Conversations",
+        "Meetings",
+        "Follow-ups",
+        "Contracts",
+        "Activity",
+    ];
+    let tab_row = |range: std::ops::Range<usize>| -> El<'a> {
+        let mut t = row![].spacing(2);
+        for i in range {
+            t = t.push(tab_btn(names[i], s.ptab == i, Msg::PTab(i)));
+        }
+        t.into()
+    };
+    let tabs_el = container(column![tab_row(0..7), tab_row(7..8)].spacing(2))
+        .padding(3)
+        .style(ui::fill(|p| p.mutc, 10.0));
+    let body: El = if s.ptab == 0 {
+        let cell = |label: &str, key: &str, fmt: fn(String) -> String| -> El<'a> {
+            let v = f(key);
+            let val: El = if v.is_empty() {
+                ui::muted(p, "Not added", 14.0).into()
+            } else {
+                ui::tm(fmt(v), 14.0).color(p.fg).into()
+            };
+            column![
+                column![ui::muted(p, label.to_string(), 12.0), val].spacing(2),
+                Space::new().height(8),
+                ui::hline(|p| p.bd)
+            ]
+            .width(Length::FillPortion(1))
+            .into()
+        };
+        let id = |v: String| v;
+        let pair = |a: El<'a>, b: El<'a>| -> El<'a> { row![a, b].spacing(24).into() };
+        let missing: Vec<&str> = [
+            ("company", "Company"),
+            ("industry", "Industry"),
+            ("job_title", "Job Title"),
+            ("phone_number", "Phone Number"),
+            ("email", "Email"),
+            ("links", "Links"),
+            ("website", "Website"),
+            ("location", "Location"),
+        ]
+        .iter()
+        .filter(|(k, _)| f(k).is_empty())
+        .map(|(_, l)| *l)
+        .collect();
+        let mut c = column![].spacing(16);
+        if !missing.is_empty() {
+            c = c.push(
+                container(ui::tm(
+                    format!("{} field(s) are missing. Select Edit to add them.", missing.len()),
+                    14.0,
+                ))
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(ui::outline(|p| p.card, |p| p.bd, 8.0)),
+            );
+        }
+        c = c
+            .push(pair(cell("Full name", "name", id), cell("Company", "company", id)))
+            .push(pair(cell("Industry", "industry", id), cell("Job title", "job_title", id)))
+            .push(pair(
+                cell("Phone numbers", "phone_number", id),
+                cell("Email addresses", "email", id),
+            ))
+            .push(pair(cell("Website", "website", |v| {
+                v.trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_string()
+            }), cell("Location", "location", id)))
+            .push(pair(
+                cell("Social and professional links", "links", id),
+                cell("Status", "status", id),
+            ));
+        if !company.is_empty() {
+            c = c.push(
+                ui::btn(p, ui::K::Out, "Open company profile", None, true)
+                    .on_press(Msg::Go("companies".into())),
+            );
+        }
+        if !missing.is_empty() {
+            c = c.push(ui::tb("Enrichment", 14.0).color(p.fg));
+            c = c.push(ui::muted(p, format!("Missing: {}", missing.join(", ")), 12.0));
+        }
+        c.into()
+    } else {
+        let (label, page) = match s.ptab {
+            1 => ("Emails", "emails"),
+            2 => ("Calls", "calls"),
+            3 => ("Conversations", "conversations"),
+            4 => ("Meetings", "meetings"),
+            5 => ("Follow-ups", "followups"),
+            6 => ("Contracts", "contracts"),
+            _ => ("Activity", ""),
+        };
+        let mut c = column![ui::muted(
+            p,
+            if page.is_empty() {
+                "No activity history is stored for this person.".to_string()
+            } else {
+                format!("{label} are not linked to this person in this view yet. Open the {label} page and search for {}.", f("name"))
+            },
+            14.0
+        )]
+        .spacing(12);
+        if !page.is_empty() {
+            c = c.push(
+                ui::btn(p, ui::K::Out, &format!("Open {label}"), None, true)
+                    .on_press(Msg::Go(page.into())),
+            );
+        }
+        c.into()
+    };
+    column![
+        container(hd).padding([10, 16]),
+        ui::hline(|p| p.bd),
+        scrollable(
+            container(column![tabs_el, body].spacing(16))
+                .padding(16)
+                .width(Length::Fill)
+        )
+        .style(ui::scroll_style)
+        .height(Length::Fill)
+    ]
     .into()
 }
 
@@ -1678,9 +1848,25 @@ fn list_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
         kv(p, "Updated", f("updated")),
     ]
     .spacing(16);
+    // Members: the app stores only a member count per list, not the member records.
+    let members = card(column![
+        head(p, "Members", &format!("{} records", f("contacts")), vec![]),
+        ui::hline(|p| p.bd),
+        th_row(
+            p,
+            vec![
+                ("Name", Length::FillPortion(3)),
+                ("Company", Length::FillPortion(3)),
+                ("Job Title", Length::FillPortion(3)),
+                ("Email", Length::FillPortion(3)),
+            ]
+        ),
+        empty_note(p, "No member records are stored for this list yet."),
+    ]);
     column![
         card(container(top).padding([14, 20])),
         card(container(info).padding(20)),
+        members,
     ]
     .spacing(16)
     .into()
@@ -1852,10 +2038,45 @@ pub fn filter_drawer(s: &State) -> El<'_> {
         return Space::new().into();
     };
     let title = row![
-        ui::tb("Filters", 18.0).color(p.fg).width(Length::Fill),
-        ui::icon_btn(p, "x", 32.0).on_press(Msg::ToggleFilters)
+        ui::tb("Filters", 16.0).color(p.fg).width(Length::Fill),
+        ui::btn(p, ui::K::Out, "Close", None, true).on_press(Msg::ToggleFilters)
     ]
     .align_y(Center);
+    // One value list per column (the artifact's filter drawer). Select columns list their options,
+    // other columns list the values on the loaded page.
+    let mut blocks = column![].spacing(12);
+    for col in res.table_cols() {
+        let mut opts: Vec<String> = if col.kind == ColKind::Select {
+            col.options.iter().map(|o| o.to_string()).collect()
+        } else {
+            let mut v: Vec<String> = rows_of_tbl(s)
+                .iter()
+                .map(|r| fv(r, col.key))
+                .filter(|x| !x.is_empty())
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let key = col.key.to_string();
+        let sel = s
+            .tbl
+            .q
+            .filters
+            .iter()
+            .find(|f| f.col == col.key && f.op == "eq")
+            .map(|f| f.value.clone());
+        opts.insert(0, "Any".to_string());
+        blocks = blocks.push(
+            column![
+                ui::label(col.label.to_string()).color(p.fg),
+                ui::pick(opts, sel, move |v| Msg::FilterPick(key.clone(), v))
+                    .placeholder(format!("Select {}", col.label.to_lowercase()))
+                    .width(Length::Fill)
+            ]
+            .spacing(6),
+        );
+    }
     let labels: Vec<String> = res.cols.iter().map(|c| c.label.to_string()).collect();
     let cur_label = s
         .tbl
@@ -1864,6 +2085,7 @@ pub fn filter_drawer(s: &State) -> El<'_> {
         .and_then(|k| res.col(k))
         .map(|c| c.label.to_string());
     let form = column![
+        ui::tb("Advanced condition", 14.0).color(p.fg),
         ui::label("Column").color(p.fg),
         ui::pick(labels, cur_label, |l| Msg::FCol(
             res.cols
@@ -1914,16 +2136,19 @@ pub fn filter_drawer(s: &State) -> El<'_> {
         );
     }
     let foot = row![
-        Space::new().width(Length::Fill),
+        ui::btn(p, ui::K::Pri, "Apply filters", None, false).on_press(Msg::ToggleFilters),
         ui::btn(p, ui::K::Out, "Clear all", None, false).on_press(Msg::ClearFilters),
-        ui::btn(p, ui::K::Pri, "Done", None, false).on_press(Msg::ToggleFilters),
     ]
     .spacing(8);
     column![
         container(title).padding([0, 20]).height(64).center_y(64),
         ui::hline(|p| p.bd),
         scrollable(
-            container(column![form, Space::new().height(12), active].spacing(8)).padding(20)
+            container(
+                column![blocks, Space::new().height(12), form, Space::new().height(12), active]
+                    .spacing(8)
+            )
+            .padding(20)
         )
         .style(ui::scroll_style)
         .height(Length::Fill),

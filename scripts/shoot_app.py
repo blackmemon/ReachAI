@@ -29,6 +29,8 @@ with sync_playwright() as p:
     for pt in rest:
         if pt.startswith("wait"):
             page.wait_for_timeout(int(pt[4:] or 800)); continue
+        if pt.startswith("scroll:"):
+            page.mouse.move(130, 500); page.mouse.wheel(0, int(pt[7:])); page.wait_for_timeout(500); continue
         if pt.startswith("type:"):
             page.keyboard.type(pt[5:]); continue
         x, y = map(float, pt.split(","))
