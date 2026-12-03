@@ -135,6 +135,17 @@ enum Dialog {
     Export(ExportDlg),
     Import(ImportDlg),
     Integ(IntegDlg),
+    AddContacts(AcDlg),
+}
+
+/// "Add contacts to a sequence" dialog (Follow-ups): pick a sequence, tick people, enroll them.
+#[derive(Default)]
+struct AcDlg {
+    seqs: Vec<(String, String)>,
+    people: Vec<(String, String, String, String)>,
+    seq: Option<String>,
+    q: String,
+    sel: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -172,6 +183,8 @@ struct Extra {
     steps: Vec<StepEd>,
     enrolls: Vec<Value>,
     enroll_emails: String,
+    step_open: Option<usize>,
+    domain_in: String,
     miles: Vec<Value>,
     m_title: String,
     m_amount: String,
@@ -237,6 +250,19 @@ enum Msg {
     StepFlag(usize, u8, bool),
     StepAdd,
     StepDel(usize),
+    StepOpen(usize),
+    OpenAddContacts,
+    AcSeqs(Result<Value, String>),
+    AcPeople(Result<Value, String>),
+    AcSeq(String),
+    AcQuery(String),
+    AcToggle(String, bool),
+    AcSubmit,
+    DomainInput(String),
+    CheckDomain,
+    DomainMade(Result<Value, String>),
+    StepDup(usize),
+    StepMove(usize, i32),
     StepsSave,
     EnrollEmails(String),
     Enroll,
@@ -845,11 +871,20 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 Msg::Rec,
             )
         }
+        Msg::New if s.page == "followups" && s.ptab == 0 => {
+            return update(s, Msg::OpenAddContacts);
+        }
         Msg::New => {
+            let mut fields = BTreeMap::new();
+            if s.tbl.res == "templates" {
+                // the artifact's editor starts on Intro / Active
+                fields.insert("category".to_string(), "Intro".to_string());
+                fields.insert("status".to_string(), "Active".to_string());
+            }
             s.record = Some(RecordView {
                 res: s.tbl.res.clone(),
                 id: None,
-                fields: BTreeMap::new(),
+                fields,
                 version: 0,
                 confirm_delete: false,
             });
@@ -871,7 +906,29 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         }
         Msg::Rec(Err(e)) => err(s, e),
         Msg::ToggleSidebar => s.sb_open = !s.sb_open,
-        Msg::PTab(i) => s.ptab = i,
+        Msg::PTab(i) => {
+            s.ptab = i;
+            if s.page == "followups" {
+                // Follow-ups tabs read their own table: sequences, tasks.
+                let res = match i {
+                    1 => "sequences",
+                    2 => "tasks",
+                    _ => "followups",
+                };
+                if s.tbl.res != res {
+                    s.tbl = Table {
+                        res: res.into(),
+                        q: ListQuery {
+                            page: 1,
+                            page_size: 25,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    return load_table(s);
+                }
+            }
+        }
         Msg::Kpi(k, Ok(v)) => {
             if let Some(n) = v.get("total").and_then(|t| t.as_i64()) {
                 s.kpi.insert(k, n);
@@ -1047,6 +1104,124 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::StepDel(i) => {
             if i < s.extra.steps.len() {
                 s.extra.steps.remove(i);
+                s.extra.step_open = None;
+            }
+        }
+        Msg::OpenAddContacts => {
+            s.dialog = Dialog::AddContacts(AcDlg::default());
+            let body = json!({"page": 1, "page_size": 100, "search": "", "sort": [], "filters": []});
+            return Task::batch([
+                call(s, "POST", "/api/records/sequences/query".into(), Some(body.clone()), Msg::AcSeqs),
+                call(s, "POST", "/api/records/people/query".into(), Some(body), Msg::AcPeople),
+            ]);
+        }
+        Msg::AcSeqs(Ok(v)) => {
+            if let Dialog::AddContacts(d) = &mut s.dialog {
+                d.seqs = rows_of(&v)
+                    .iter()
+                    .map(|r| (r.id.clone(), r.data.get("sequence").map(sv).unwrap_or_default()))
+                    .collect();
+            }
+        }
+        Msg::AcPeople(Ok(v)) => {
+            if let Dialog::AddContacts(d) = &mut s.dialog {
+                d.people = rows_of(&v)
+                    .iter()
+                    .map(|r| {
+                        let g = |k: &str| r.data.get(k).map(sv).unwrap_or_default();
+                        (r.id.clone(), g("name"), g("company"), g("email"))
+                    })
+                    .collect();
+            }
+        }
+        Msg::AcSeqs(Err(e)) | Msg::AcPeople(Err(e)) => err(s, e),
+        Msg::AcSeq(n) => {
+            if let Dialog::AddContacts(d) = &mut s.dialog {
+                d.seq = d.seqs.iter().find(|(_, x)| *x == n).map(|(i, _)| i.clone());
+            }
+        }
+        Msg::AcQuery(q) => {
+            if let Dialog::AddContacts(d) = &mut s.dialog {
+                d.q = q;
+            }
+        }
+        Msg::AcToggle(id, on) => {
+            if let Dialog::AddContacts(d) = &mut s.dialog {
+                if on {
+                    d.sel.insert(id);
+                } else {
+                    d.sel.remove(&id);
+                }
+            }
+        }
+        Msg::AcSubmit => {
+            if let Dialog::AddContacts(d) = &s.dialog {
+                match (&d.seq, d.sel.is_empty()) {
+                    (Some(seq), false) => {
+                        let path = format!("/api/sequences/{seq}/enroll");
+                        let ids: Vec<String> = d.sel.iter().cloned().collect();
+                        s.dialog = Dialog::None;
+                        return Task::batch([
+                            call(s, "POST", path, Some(json!({"people": ids})), Msg::ActDone),
+                            load_table(s),
+                        ]);
+                    }
+                    _ => err(s, "Choose a sequence and tick at least one contact.".into()),
+                }
+            }
+        }
+        Msg::DomainInput(v) => s.extra.domain_in = v,
+        Msg::CheckDomain => {
+            let d = s.extra.domain_in.trim().to_lowercase();
+            if d.is_empty() {
+                err(s, "Enter a domain, for example example.com.".into());
+            } else {
+                s.extra.busy = true;
+                return call(
+                    s,
+                    "POST",
+                    "/api/records/domains".into(),
+                    Some(json!({"domain": d, "status": "Active"})),
+                    Msg::DomainMade,
+                );
+            }
+        }
+        Msg::DomainMade(Ok(v)) => {
+            let id = sv(&v["id"]);
+            return call(
+                s,
+                "POST",
+                format!("/api/domains/{id}/check"),
+                Some(json!({})),
+                Msg::ActDone,
+            );
+        }
+        Msg::DomainMade(Err(e)) => {
+            s.extra.busy = false;
+            err(s, e);
+        }
+        Msg::StepOpen(i) => {
+            s.extra.step_open = if s.extra.step_open == Some(i) { None } else { Some(i) }
+        }
+        Msg::StepDup(i) => {
+            if let Some(x) = s.extra.steps.get(i) {
+                let c = StepEd {
+                    name: format!("{} (copy)", x.name),
+                    wait_value: x.wait_value.clone(),
+                    wait_unit: x.wait_unit.clone(),
+                    business: x.business,
+                    subject: x.subject.clone(),
+                    body: x.body.clone(),
+                    reply: x.reply,
+                };
+                s.extra.steps.insert(i + 1, c);
+            }
+        }
+        Msg::StepMove(i, d) => {
+            let j = i as i32 + d;
+            if j >= 0 && (j as usize) < s.extra.steps.len() {
+                s.extra.steps.swap(i, j as usize);
+                s.extra.step_open = None;
             }
         }
         Msg::StepsSave => {
@@ -1965,7 +2140,7 @@ fn view_inner(s: &State) -> El<'_> {
         .record
         .as_ref()
         .filter(|r| {
-            r.id.is_none()
+            (r.id.is_none() && r.res != "templates")
                 || s.edit_drawer
                 || !(pages::has_detail(&s.page) || r.res == "people")
         });
@@ -2091,7 +2266,7 @@ fn header_bar(s: &State, p: ui::P) -> El<'_> {
         .unwrap_or(false)
         && matches!(
             s.page.as_str(),
-            "people" | "companies" | "campaigns" | "schedule" | "reports" | "domains"
+            "people" | "companies" | "campaigns" | "schedule" | "reports"
         );
     let mut r = row![
         ui::icon_btn(p, "panel", 36.0).on_press(Msg::ToggleSidebar),
@@ -2442,7 +2617,10 @@ fn sidebar<'a>(s: &'a State, p: ui::P) -> El<'a> {
 fn view_page(s: &State) -> El<'_> {
     let p = ui::pal_of(s.dark);
     if let Some(r) = &s.record {
-        if r.id.is_some() && !s.edit_drawer && pages::has_detail(&s.page) {
+        if (r.id.is_some() || r.res == "templates")
+            && !s.edit_drawer
+            && pages::has_detail(&s.page)
+        {
             return pages::detail(s, r);
         }
     }
@@ -2621,6 +2799,7 @@ fn cell<'a>(p: ui::P, c: &shared::Column, v: String, link: bool, o: &TblOpts) ->
         None => v,
     };
     let v = match o.suffix.iter().find(|(k, _)| *k == c.key) {
+        Some((_, sfx)) if v == "1" => format!("{v} {}", sfx.trim_end_matches('s')),
         Some((_, sfx)) => format!("{v} {sfx}"),
         None => v,
     };
@@ -2871,7 +3050,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             ui::btn(p, ui::K::Out, "Import", None, true).on_press(Msg::OpenImport),
         );
     }
-    if let Some((l, pg)) = o.top_extra {
+    if let Some((l, pg)) = o.top_extra.filter(|_| !phone()) {
         top = top.push(ui::btn(p, ui::K::Out, l, None, true).on_press(Msg::Go(pg.into())));
     }
     if can(s, perm, "create") && !o.no_add {
@@ -2994,7 +3173,8 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     };
     let name_w = name_w.max(if show_av { 220.0 } else { 228.0 });
     let mut widths = widths;
-    let mut act_w = if o.seq_actions { 200.0_f32 } else { 117.0_f32 };
+    let seq_act = o.seq_actions && !phone();
+    let mut act_w = if seq_act { 200.0_f32 } else { 117.0_f32 };
     {
         // The artifact's table fills the card: spare width is shared in proportion to content width.
         let sidebar = if narrow() { 0.0 } else { 260.0 };
@@ -3056,7 +3236,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             })
             .height(HEAD_H)
             .center_y(HEAD_H)
-            .align_x(if o.seq_actions {
+            .align_x(if seq_act {
                 iced::alignment::Horizontal::Left
             } else {
                 iced::alignment::Horizontal::Right
@@ -3155,7 +3335,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             );
         }
         let act_cell = (
-            container(if o.seq_actions {
+            container(if seq_act {
                 let st = r.data.get("status").map(sv).unwrap_or_default();
                 let mut b = row![ui::btn(p, ui::K::Out, "Open", None, true)
                     .on_press(Msg::Open(r.id.clone()))]
@@ -3184,7 +3364,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                 .into()
             })
             .width(act_w)
-            .align_x(if o.seq_actions {
+            .align_x(if seq_act {
                 iced::alignment::Horizontal::Left
             } else {
                 iced::alignment::Horizontal::Right
@@ -3301,6 +3481,7 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
     .height(64)
     .center_y(64);
     let mut c = column![].spacing(16);
+    let mut built: Vec<(&'static str, El)> = vec![];
     for col in res.cols {
         let val = r.fields.get(col.key).cloned().unwrap_or_default();
         let label = format!("{}{}", col.label, if col.required { " *" } else { "" });
@@ -3323,7 +3504,33 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
                 t.into()
             }
         };
-        c = c.push(column![ui::label(label).color(p.fg), input].spacing(8));
+        built.push((
+            col.key,
+            column![ui::label(label).color(p.fg), input]
+                .spacing(8)
+                .width(Length::Fill)
+                .into(),
+        ));
+    }
+    if r.res == "meetings" && !phone() {
+        // artifact layout: Meeting / With + Date / Time + Length / Status
+        let mut by: BTreeMap<&'static str, El> = built.into_iter().collect();
+        let mut take = |k: &'static str| by.remove(k).unwrap_or_else(|| Space::new().into());
+        for (a, b) in [("", "meeting"), ("with", "date"), ("time", "length"), ("status", ""), ("host", "calendar")] {
+            c = c.push(if a.is_empty() {
+                take(b)
+            } else if b.is_empty() {
+                row![container(take(a)).width(Length::FillPortion(1)), Space::new().width(Length::FillPortion(1))]
+                    .spacing(16)
+                    .into()
+            } else {
+                row![take(a), take(b)].spacing(16).into()
+            });
+        }
+    } else {
+        for (_, e) in built {
+            c = c.push(e);
+        }
     }
     if let Some(id) = &r.id {
         c = c.push(view_actions(s, r, id));
@@ -3351,7 +3558,13 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
             ui::btn(
                 p,
                 ui::K::Pri,
-                if r.id.is_some() { "Save" } else { "Create" },
+                if r.id.is_some() {
+                    "Save"
+                } else if r.res == "meetings" {
+                    "Create meeting"
+                } else {
+                    "Create"
+                },
                 None,
                 false,
             )
@@ -3935,6 +4148,70 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                     .style(ui::kind_style(ui::K::Out))
                     .on_press(Msg::DlgClose),
             )
+            .max_width(640)
+            .into()
+        }
+        Dialog::AddContacts(d) => {
+            let p = ui::pal_of(s.dark);
+            let names: Vec<String> = d.seqs.iter().map(|(_, n)| n.clone()).collect();
+            let cur = d
+                .seq
+                .as_ref()
+                .and_then(|id| d.seqs.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()));
+            let q = d.q.to_lowercase();
+            let mut list = column![].spacing(0);
+            for (id, name, company, email) in d
+                .people
+                .iter()
+                .filter(|(_, n, c, e)| q.is_empty() || format!("{n} {c} {e}").to_lowercase().contains(&q))
+            {
+                let id2 = id.clone();
+                let sub = format!(
+                    "{} - {}",
+                    company,
+                    if email.is_empty() { "no email" } else { email }
+                );
+                list = list.push(
+                    row![
+                        container(ui::check(d.sel.contains(id)).on_toggle(move |on| Msg::AcToggle(id2.clone(), on)))
+                            .width(48),
+                        ui::t(name.clone(), 14.0).color(p.fg).width(Length::FillPortion(1)),
+                        ui::muted(p, sub, 14.0).width(Length::FillPortion(2)),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                );
+                list = list.push(Space::new().height(14));
+            }
+            column![
+                row![
+                    ui::tb("Add contacts to a sequence", 16.0).color(p.fg).width(Length::Fill),
+                    ui::icon_btn(p, "x", 32.0).on_press(Msg::DlgClose)
+                ]
+                .align_y(iced::Alignment::Center),
+                ui::label("Sequence").color(p.fg),
+                ui::pick(names, cur, Msg::AcSeq)
+                    .placeholder("Choose a sequence")
+                    .width(Length::Fill),
+                ui::label("Find a contact").color(p.fg),
+                ui::input("Name, company or email", &d.q).on_input(Msg::AcQuery),
+                ui::muted(
+                    p,
+                    format!(
+                        "{} selected. Contacts already active in the sequence, contacts without an email, and unsubscribed contacts are skipped.",
+                        d.sel.len()
+                    ),
+                    12.0
+                ),
+                scrollable(list).height(260).style(ui::scroll_style),
+                row![
+                    Space::new().width(Length::Fill),
+                    ui::btn(p, ui::K::Out, "Close", None, false).on_press(Msg::DlgClose),
+                    ui::btn(p, ui::K::Pri, "Add to sequence", None, false).on_press(Msg::AcSubmit),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
             .max_width(640)
             .into()
         }

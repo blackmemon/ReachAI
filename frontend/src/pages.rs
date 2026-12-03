@@ -8,7 +8,7 @@ use iced::Alignment::Center;
 pub fn has_detail(page: &str) -> bool {
     matches!(
         page,
-        "emails" | "sequences" | "contracts" | "conversations" | "lists"
+        "emails" | "sequences" | "contracts" | "conversations" | "lists" | "templates"
     )
 }
 
@@ -124,6 +124,15 @@ fn kpi_row<'a>(p: ui::P, items: Vec<(&str, String)>, per: usize, h: f32) -> El<'
     col.into()
 }
 
+fn disconnected(s: &State, key: &str) -> bool {
+    s.set
+        .integ
+        .iter()
+        .find(|r| sv(&r["key"]) == key)
+        .map(|r| sv(&r["status"]) != "Connected")
+        .unwrap_or(false)
+}
+
 fn banner<'a>(s: &'a State, p: ui::P, keys: &[&str]) -> Option<El<'a>> {
     if s.set.integ.is_empty() {
         return None;
@@ -169,7 +178,7 @@ fn banner<'a>(s: &'a State, p: ui::P, keys: &[&str]) -> Option<El<'a>> {
 fn with_banner<'a>(s: &'a State, keys: &[&str], body: El<'a>) -> El<'a> {
     let p = ui::pal_of(s.dark);
     match banner(s, p, keys) {
-        Some(b) => column![b, body].spacing(16).into(),
+        Some(b) => column![b, body].spacing(12).into(),
         None => body,
     }
 }
@@ -974,7 +983,23 @@ fn sequences(s: &State, p: ui::P) -> El<'_> {
             ..Default::default()
         },
     );
-    with_banner(s, &["email", "ai"], body)
+    // "Create a sequence with AI": layout only. The app has no rules reader, so there is no input or button.
+    let p = ui::pal_of(s.dark);
+    let ai = card(
+        container(
+            column![
+                ui::tb("Create a sequence with AI", 14.0).color(p.fg),
+                ui::muted(
+                    p,
+                    "Describe the sequence in plain words and get editable steps. Not available yet: build steps by hand with New sequence.",
+                    12.0
+                ),
+            ]
+            .spacing(8),
+        )
+        .padding(20),
+    );
+    with_banner(s, &["email", "ai"], column![ai, body].spacing(16).into())
 }
 
 fn sequence_detail<'a>(s: &'a State, r: &'a RecordView, _id: &str, p: ui::P) -> El<'a> {
@@ -994,10 +1019,20 @@ fn sequence_detail<'a>(s: &'a State, r: &'a RecordView, _id: &str, p: ui::P) -> 
                 .on_press(Msg::EditDrawer(true)),
         );
     }
-    let names = ["Builder", "Enrolled", "Rules"];
+    let names = ["Builder", "Enrollment", "Activity", "Analytics", "A/B tests", "Rules and schedule"];
     let body: El = match s.ptab {
         1 => enrolled_tab(s, p),
-        2 => {
+        2 => empty_note(p, "No activity is recorded for this sequence yet (Not built: activity log)."),
+        3 => row![
+            kv(p, "Enrolled", f("enrolled")),
+            kv(p, "Active", f("active")),
+            kv(p, "Replied", f("replied")),
+            kv(p, "Reply rate", f("reply_rate")),
+        ]
+        .spacing(16)
+        .into(),
+        4 => empty_note(p, "A/B tests are not built: there is no data for them yet."),
+        _ if s.ptab == 5 => {
             let c = column![
                 ui::tb("Stop rules", 16.0).color(p.fg),
                 ui::t(
@@ -1017,29 +1052,99 @@ fn sequence_detail<'a>(s: &'a State, r: &'a RecordView, _id: &str, p: ui::P) -> 
         }
         _ => steps_builder(s, p),
     };
-    column![
-        card(container(top).padding([14, 20])),
-        container(tabs(s, &names)),
-        card(container(body).padding(20)),
-    ]
-    .spacing(16)
-    .into()
+    with_banner(
+        s,
+        &["email", "ai"],
+        column![
+            card(container(top).padding([14, 20])),
+            container(tabs(s, &names)),
+            card(container(body).padding(20)),
+        ]
+        .spacing(16)
+        .into(),
+    )
 }
 
 // ---------------------------------------------------------------- domains
 
 fn domains(s: &State, p: ui::P) -> El<'_> {
-    let _ = p;
-    table_card(
-        s,
-        &TblOpts {
-            title: Some("Domain Health".into()),
-            add_label: Some("Add domain".into()),
-            avatars: Some(true),
-            square: true,
-            ..Default::default()
-        },
-    )
+    let names = ["Checker", "History", "Domains"];
+    let body: El = match s.ptab {
+        0 => {
+            let go_btn = ui::btn(p, ui::K::Pri, "Check Domain Health", Some("shield"), true)
+                .on_press_maybe(
+                    (can(s, "sequences", "create") && !s.extra.busy).then_some(Msg::CheckDomain),
+                );
+            let check = card(
+                container(
+                    column![
+                        ui::tb("Check domain health", 16.0).color(p.fg),
+                        ui::muted(p, "Check the SPF, DKIM and DMARC records of a domain.", 12.0),
+                        row![
+                            ui::input("example.com", &s.extra.domain_in)
+                                .on_input(Msg::DomainInput)
+                                .on_submit(Msg::CheckDomain)
+                                .width(Length::Fill),
+                            go_btn
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    ]
+                    .spacing(8),
+                )
+                .padding(20),
+            );
+            let note = |b: &str, t: &str| -> El<'_> {
+                row![ui::tb(b.to_string(), 14.0).color(p.fg), ui::t(t.to_string(), 14.0).color(p.fg)]
+                    .spacing(6)
+                    .into()
+            };
+            let req = card(
+                container(
+                    column![
+                        ui::tb("Setup requirements", 16.0).color(p.fg),
+                        ui::muted(p, "What this checker does, and what it does not do.", 12.0),
+                        note("DNS lookups.", "The server looks up real DNS TXT records for SPF, DKIM (common selectors) and DMARC."),
+                        note("Saved result.", "Checking adds the domain to the Domains tab with the result."),
+                        note("Not built.", "SMTP tests, blacklist lookups, nameserver and mail server checks, live scan log."),
+                    ]
+                    .spacing(10),
+                )
+                .padding(20),
+            );
+            column![check, req].spacing(16).into()
+        }
+        1 => card(column![
+            head(p, "Scan history", "Saved domain scans. Scan history is not stored yet.", vec![]),
+            th_row(
+                p,
+                vec![
+                    ("Domain", Length::FillPortion(3)),
+                    ("Scanned", Length::FillPortion(2)),
+                    ("Duration", Length::FillPortion(2)),
+                    ("Results", Length::FillPortion(2)),
+                    ("Overall", Length::FillPortion(2)),
+                    ("Scan", Length::FillPortion(2)),
+                ]
+            ),
+            container(ui::muted(p, "No scans yet. Run a scan on the Checker tab.", 14.0))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding([16, 20]),
+        ])
+        .into(),
+        _ => table_card(
+            s,
+            &TblOpts {
+                title: Some("Domain Health".into()),
+                add_label: Some("Add domain".into()),
+                avatars: Some(true),
+                square: true,
+                ..Default::default()
+            },
+        ),
+    };
+    column![tabs(s, &names), body].spacing(16).into()
 }
 
 // ---------------------------------------------------------------- calls
@@ -1379,27 +1484,151 @@ fn meetings(s: &State, p: ui::P) -> El<'_> {
             },
         ),
         0 => calendar(s, p),
-        n => {
-            let (title, note) = match n {
-                2 => ("Booking links", "Booking links let people pick a time on your calendar."),
-                3 => ("Inbound routing", "Rules for who receives a meeting booked from a form."),
-                4 => ("Analytics", "Meeting results appear here once meetings are booked."),
-                _ => ("Integrations", "Connect a calendar and a video provider in Settings."),
+        2 => column![
+            note_box(p, "", "Booking links hold your meeting rules and decide which times are free. A public page that prospects open themselves needs to be published on your own domain, and this is not set up yet."),
+            card(column![
+                head(p, "Booking links", "Single host, multiple hosts or round-robin.", vec![]),
+                grid(p, &[("Name", 3), ("Type", 2), ("Hosts", 2), ("Length", 2), ("Rules", 4), ("Video", 1), ("Meetings", 1), ("Status", 1)], vec![]),
+                empty_note(p, "No booking links yet (Not built: booking links are not stored)."),
+            ]),
+            card(column![
+                head(p, "Team", "Hosts come from this list. It is also used for list sharing.", vec![]),
+                grid(p, &[("Name", 4), ("Role", 2), ("Meetings", 2)], vec![]),
+                container(
+                    row![
+                        ui::muted(p, "People who can host are managed in Settings, Users.", 14.0).width(Length::Fill),
+                        ui::btn(p, ui::K::Out, "Open Users", None, true).on_press(Msg::Go("settings".into())),
+                    ]
+                    .align_y(Center)
+                )
+                .padding(20),
+            ]),
+        ]
+        .spacing(16)
+        .into(),
+        3 => column![
+            note_box(p, "Website form not connected. ", "Real form submissions need a form endpoint on your website. Routing rules are not stored in this app yet."),
+            card(column![
+                head(p, "Routing rules", "Rules run from the top. The first match wins.", vec![]),
+                grid(p, &[("#", 1), ("Rule", 3), ("Condition", 3), ("Assign to", 3), ("Booking link", 3)], vec![]),
+                empty_note(p, "No rules yet (Not built: routing rules are not stored)."),
+            ]),
+            card(column![
+                head(p, "Inbound requests", "Requests that reached ReachAI and the rep they were assigned to.", vec![]),
+                grid(p, &[("Received", 2), ("Name", 2), ("Company", 2), ("Email", 2), ("Source", 2), ("Status", 2)], vec![]),
+                empty_note(p, "No inbound requests yet."),
+            ]),
+        ]
+        .spacing(16)
+        .into(),
+        4 => {
+            // Counts come from the meetings loaded on this page (up to 25 rows).
+            let rows = rows_of_tbl(s);
+            let today = {
+                let (y, m, d) = platform::today();
+                format!("{y:04}-{m:02}-{d:02}")
             };
-            let btns: Vec<El> = if n == 5 {
-                vec![ui::btn(p, ui::K::Out, "Open Settings", None, true)
-                    .on_press(Msg::Go("settings".into()))
-                    .into()]
-            } else {
-                vec![]
+            let total = rows.len();
+            let held = rows.iter().filter(|r| fv(r, "status") == "Held").count();
+            let cancelled = rows.iter().filter(|r| fv(r, "status") == "Cancelled").count();
+            let noshow = rows.iter().filter(|r| fv(r, "status") == "No-show").count();
+            let upcoming = rows
+                .iter()
+                .filter(|r| fv(r, "status") == "Scheduled" && fv(r, "date") >= today)
+                .count();
+            let done = held + cancelled + noshow;
+            let rate = if done == 0 { "-".to_string() } else { format!("{}%", held * 100 / done) };
+            let mut hosts: Vec<(String, [usize; 4])> = vec![];
+            for r in rows {
+                let h = fv(r, "host");
+                let h = if h.is_empty() { "Unassigned".to_string() } else { h };
+                let i = match hosts.iter().position(|(n, _)| *n == h) {
+                    Some(i) => i,
+                    None => {
+                        hosts.push((h, [0; 4]));
+                        hosts.len() - 1
+                    }
+                };
+                let st = fv(r, "status");
+                hosts[i].1[0] += 1;
+                if st == "Held" { hosts[i].1[1] += 1 }
+                if st == "Cancelled" { hosts[i].1[2] += 1 }
+                if st == "Scheduled" && fv(r, "date") >= today { hosts[i].1[3] += 1 }
+            }
+            let hrows: Vec<Vec<El>> = hosts
+                .into_iter()
+                .map(|(n, c)| {
+                    vec![
+                        ui::t(n, 14.0).color(p.fg).into(),
+                        ui::t(c[0].to_string(), 14.0).color(p.fg).into(),
+                        ui::t(c[1].to_string(), 14.0).color(p.fg).into(),
+                        ui::t(c[2].to_string(), 14.0).color(p.fg).into(),
+                        ui::t(c[3].to_string(), 14.0).color(p.fg).into(),
+                    ]
+                })
+                .collect();
+            column![
+                card(column![
+                    head(p, "Meeting analytics", "Showing all meetings.", vec![]),
+                    container(kpi_row(
+                        p,
+                        vec![
+                            ("Total meetings", total.to_string()),
+                            ("Completed", held.to_string()),
+                            ("Cancelled", cancelled.to_string()),
+                            ("Upcoming", upcoming.to_string()),
+                            ("Completion rate", rate),
+                        ],
+                        5,
+                        86.0
+                    ))
+                    .padding([0, 20]),
+                    Space::new().height(20),
+                ]),
+                card(column![
+                    head(p, "By team member", "", vec![]),
+                    grid(p, &[("Team member", 4), ("Total", 2), ("Completed", 2), ("Cancelled", 2), ("Upcoming", 2)], hrows),
+                ]),
+                ui::muted(p, "Not built: rescheduled count, date presets and the weekly trend (no data stored).", 12.0),
+            ]
+            .spacing(16)
+            .into()
+        }
+        _ => {
+            let st = |k: &str| -> (String, String) {
+                match s.set.integ.iter().find(|r| sv(&r["key"]) == k) {
+                    Some(r) if sv(&r["status"]) == "Connected" => ("Connected".into(), sv(&r["provider"])),
+                    _ => ("Not connected".into(), "Not connected".into()),
+                }
             };
-            let mut c = column![head(p, title, note, btns)];
-            c = c.push(ui::hline(|p| p.bd));
-            c = c.push(empty_note(p, "Nothing here yet."));
-            card(c)
+            let feats: [(&str, &str, &str); 6] = [
+                ("Calendar sync", "calendar", "Google Calendar or Microsoft 365 (Outlook) connected with OAuth. This allows two-way sync, avoids double-booking and shows outside events."),
+                ("Video meetings", "video", "Zoom or Google Meet connected with OAuth. This creates a unique link for each meeting."),
+                ("Recording and transcript", "", "Recording access from your video provider and a transcription service. Until then you can paste a transcript by hand."),
+                ("AI preparation, summary and follow-up", "llm", "An AI text provider with an API key. Until then you can write summaries by hand."),
+                ("CRM sync (Salesforce or HubSpot)", "", "Salesforce or HubSpot connected with OAuth, with permission to create and update meetings and contacts."),
+                ("Website form routing", "", "A form endpoint on your website that sends submissions to ReachAI. Until then you can enter a form request by hand to test your routing rules."),
+            ];
+            let rows: Vec<Vec<El>> = feats
+                .iter()
+                .map(|(f, k, need)| {
+                    let (status, provider) = if k.is_empty() { ("Not connected".to_string(), "Not connected".to_string()) } else { st(k) };
+                    let kind = if status == "Connected" { ui::BK::Ok } else { ui::BK::Warn };
+                    vec![
+                        ui::t(f.to_string(), 14.0).color(p.fg).into(),
+                        ui::badge(status, kind),
+                        ui::t(provider, 14.0).color(p.fg).into(),
+                        ui::t(need.to_string(), 14.0).color(p.fg).into(),
+                    ]
+                })
+                .collect();
+            card(column![
+                head(p, "Integrations", "These features need a connection. Nothing here is simulated.", vec![]),
+                grid(p, &[("Feature", 3), ("Status", 2), ("Provider", 2), ("What is needed", 8)], rows),
+            ])
         }
     };
-    let mut col = column![tabs(s, &names)].spacing(16);
+    let mut col = column![tabs(s, &names)].spacing(12);
     if s.ptab == 0 {
         col = col.push(
             container(
@@ -1691,30 +1920,56 @@ fn followups(s: &State, p: ui::P) -> El<'_> {
                 ..Default::default()
             },
         )
+    } else if s.ptab == 1 {
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("Sequences".into()),
+                sub: Some("The sequences contacts can follow. Open one to change its steps.".into()),
+                add_label: Some("New sequence".into()),
+                avatars: Some(false),
+                plain_name: true,
+                no_select: true,
+                tight: true,
+                ..Default::default()
+            },
+        )
+    } else if s.ptab == 2 {
+        table_card(
+            s,
+            &TblOpts {
+                title: Some("Tasks".into()),
+                add_label: Some("New task".into()),
+                avatars: Some(false),
+                plain_name: true,
+                no_select: true,
+                tight: true,
+                ..Default::default()
+            },
+        )
+    } else if s.ptab == 3 {
+        column![
+            note_box(p, "", "Rules react to what a contact does. Automation rules are not stored in this app yet."),
+            card(column![
+                head(p, "Automation rules", "", vec![]),
+                grid(p, &[("Rule", 3), ("Trigger", 3), ("Applies to", 2), ("Action", 4), ("Status", 1), ("Delay", 1), ("Times run", 1)], vec![]),
+                empty_note(p, "No automation rules (Not built: no data)."),
+            ]),
+        ]
+        .spacing(12)
+        .into()
     } else {
-        let (title, note, go) = match s.ptab {
-            1 => ("Sequences", "Open the Sequences page to change steps.", Some(("Open Sequences", "sequences"))),
-            2 => ("Tasks", "Follow-up tasks are managed on the Tasks page.", Some(("Open Tasks", "tasks"))),
-            3 => ("Automation Rules", "Rules for follow-ups are set inside each sequence.", None),
-            _ => ("Analytics", "Follow-up results appear here once sequences send.", None),
-        };
-        let btns: Vec<El> = go
-            .map(|(l, pg)| {
-                ui::btn(p, ui::K::Out, l, None, true)
-                    .on_press(Msg::Go(pg.into()))
-                    .into()
-            })
-            .into_iter()
-            .collect();
-        let mut c = column![head(p, title, note, btns)];
-        c = c.push(ui::hline(|p| p.bd));
-        c = c.push(empty_note(p, "Nothing here yet."));
-        card(c)
+        card(column![
+            head(p, "Step-by-step performance", "Sent counts come from the sequence log. Opens, clicks and bounces are not tracked.", vec![]),
+            grid(p, &[("Step", 3), ("Type", 2), ("Reached", 1), ("Emails sent", 1), ("Delivery", 1), ("Open", 1), ("Click", 1), ("Reply", 1), ("Bounce", 1), ("Meetings", 1), ("Tasks done", 1)], vec![]),
+            empty_note(p, "No per-step results are stored yet (Not built)."),
+        ])
+        .into()
     };
     with_banner(
         s,
         &["email", "ai"],
-        column![kp, tabs(s, &names), body].spacing(16).into(),
+        column![kp, tabs(s, &names), body].spacing(12).into(),
     )
 }
 
@@ -1872,6 +2127,107 @@ fn list_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     .into()
 }
 
+/// Template editor screen: Back, title, Save template; form card on the left, preview tabs on the right.
+/// Only name, category, status and subject are stored. The other artifact fields are not built.
+fn template_editor<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
+    let res = registry::resource("templates").unwrap();
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
+    let editable = can(s, "templates", if r.id.is_some() { "edit" } else { "create" });
+    let title = if f("template").is_empty() { "New template".to_string() } else { f("template") };
+    let mut bar = row![back_btn(p, "Back"), ui::tb(title, 14.0).color(p.fg), Space::new().width(Length::Fill)]
+        .spacing(12)
+        .align_y(Center);
+    if r.id.is_some() && can(s, "templates", "delete") {
+        bar = bar.push(if r.confirm_delete {
+            ui::btn(p, ui::K::Des, "Yes, delete", None, true).on_press(Msg::Delete)
+        } else {
+            ui::btn(p, ui::K::Out, "Delete", Some("trash"), true).on_press(Msg::AskDelete)
+        });
+    }
+    if editable {
+        bar = bar.push(ui::btn(p, ui::K::Pri, "Save template", None, true).on_press(Msg::Save));
+    }
+    let text = |key: &'static str, label: &'static str| -> El<'a> {
+        let t = ui::input(label, &r.fields.get(key).cloned().unwrap_or_default());
+        let t: El = if editable {
+            t.on_input(move |v| Msg::Edit(key.to_string(), v)).into()
+        } else {
+            t.into()
+        };
+        column![ui::label(label.to_string()).color(p.fg), t].spacing(6).into()
+    };
+    let select = |key: &'static str, label: &'static str, opts: Vec<String>| -> El<'a> {
+        let cur = r.fields.get(key).cloned().filter(|v| !v.is_empty());
+        column![
+            ui::label(label.to_string()).color(p.fg),
+            ui::pick(opts, cur, move |v| Msg::Edit(key.to_string(), v))
+                .placeholder("Select")
+                .width(Length::Fill)
+        ]
+        .spacing(6)
+        .into()
+    };
+    let mut cats: Vec<String> = ["Intro", "Follow-up", "Meeting", "Reply", "Other"].iter().map(|x| x.to_string()).collect();
+    let cur_cat = f("category");
+    if !cur_cat.is_empty() && !cats.contains(&cur_cat) {
+        cats.push(cur_cat);
+    }
+    let status_opts: Vec<String> = res.col("status").unwrap().options.iter().map(|o| o.to_string()).collect();
+    let form: El = card(
+        container(
+            column![
+                ui::tb("Template", 14.0).color(p.fg),
+                text("template", "Template name"),
+                select("category", "Category", cats),
+                select("status", "Status", status_opts),
+                text("subject", "Subject"),
+                ui::muted(p, "Preview text, heading, message, button, sign-off and brand fields are not stored for templates yet.", 12.0),
+            ]
+            .spacing(12),
+        )
+        .padding(20),
+    );
+    let names = ["Preview", "HTML", "Plain text", "Usage"];
+    let mut tr = row![].spacing(2);
+    for (i, n) in names.iter().enumerate() {
+        tr = tr.push(tab_btn(n, s.ptab == i, Msg::PTab(i)));
+    }
+    let tabs_el = container(tr).padding(3).style(ui::fill(|p| p.mutc, 10.0));
+    let pane: El = match s.ptab {
+        0 => card(
+            container(
+                column![
+                    ui::muted(p, f("category").to_uppercase(), 11.0),
+                    ui::tb(f("subject"), 16.0).color(p.fg),
+                    ui::muted(p, "The message body is not stored for templates, so there is nothing more to preview.", 14.0),
+                ]
+                .spacing(8),
+            )
+            .padding(24),
+        )
+        .into(),
+        3 => card(
+            container(
+                column![
+                    kv(p, "Used in sequences", f("used_in")),
+                    kv(p, "Updated", f("updated")),
+                ]
+                .spacing(12),
+            )
+            .padding(20),
+        )
+        .into(),
+        _ => card(container(ui::muted(p, "Not built: the message body is not stored for templates.", 14.0)).padding(20)).into(),
+    };
+    let right = column![tabs_el, pane].spacing(16).width(Length::Fill);
+    let body: El = if narrow() {
+        column![form, right].spacing(16).into()
+    } else {
+        row![container(form).width(Length::Fixed(332.0)), right].spacing(16).into()
+    };
+    with_banner(s, &["email"], column![bar, body].spacing(16).into())
+}
+
 pub fn detail<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
     let p = ui::pal_of(s.dark);
     let id = r.id.clone().unwrap_or_default();
@@ -1880,6 +2236,7 @@ pub fn detail<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         "sequences" => sequence_detail(s, r, &id, p),
         "contracts" => contract_detail(s, r, p),
         "conversations" => conversations(s, p),
+        "templates" => template_editor(s, r, p),
         _ => list_detail(s, r, p),
     }
 }
@@ -2259,11 +2616,76 @@ fn steps_builder<'a>(s: &'a State, p: ui::P) -> El<'a> {
                 .align_y(Center),
             );
         }
+        // Summary card (artifact); the edit form opens under it when Edit is pressed.
+        let day = 1 + x.steps[..=i]
+            .iter()
+            .skip(1)
+            .map(|q| {
+                let n = q.wait_value.trim().parse::<i64>().unwrap_or(0);
+                match q.wait_unit.as_str() {
+                    "weeks" => n * 7,
+                    "hours" => n / 24,
+                    _ => n,
+                }
+            })
+            .sum::<i64>();
+        let when = if i == 0 {
+            "Starts when the contact is enrolled".to_string()
+        } else {
+            format!(
+                "Wait {} {} ({})",
+                st.wait_value,
+                if st.wait_unit.is_empty() { "days" } else { &st.wait_unit },
+                if st.business { "business days" } else { "calendar days" }
+            )
+        };
+        let subj = if st.subject.is_empty() {
+            "(Re: previous thread)".to_string()
+        } else {
+            st.subject.clone()
+        };
+        let thread = if st.reply { "Reply to previous email thread" } else { "New email thread" };
+        let mut head_r = row![
+            ui::tb(st.name.clone(), 14.0).color(p.fg),
+            ui::badge("Automatic".into(), ui::BK::Pro),
+            ui::muted(p, "Automatic email", 12.0),
+            Space::new().width(Length::Fill),
+            ui::muted(p, format!("Day {day}"), 12.0),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        if can_edit {
+            head_r = head_r
+                .push(ui::icon_btn(p, "chevU", 28.0).on_press(Msg::StepMove(i, -1)))
+                .push(ui::icon_btn(p, "chevD", 28.0).on_press(Msg::StepMove(i, 1)))
+                .push(ui::btn(p, ui::K::Out, "Edit", None, true).on_press(Msg::StepOpen(i)))
+                .push(ui::btn(p, ui::K::Out, "Duplicate", None, true).on_press(Msg::StepDup(i)))
+                .push(ui::icon_btn(p, "trash", 28.0).on_press(Msg::StepDel(i)));
+        }
+        let mut sum = column![
+            head_r,
+            ui::muted(p, when, 12.0),
+            ui::tm(format!("Subject: {subj} - {thread}"), 12.0).color(p.fg),
+        ]
+        .spacing(6);
+        if disconnected(s, "email") {
+            sum = sum.push(
+                container(ui::tm("Needs an email provider to send", 12.0).color(p.fg))
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(ui::fill(|p| p.mutc, 6.0)),
+            );
+        }
+        let open_form: El = if s.extra.step_open == Some(i) && can_edit {
+            column![ui::hline(|p| p.bd), body].spacing(12).into()
+        } else {
+            Space::new().into()
+        };
         c = c.push(
             row![
                 rail,
-                container(body)
-                    .padding(16)
+                container(column![sum, open_form].spacing(12))
+                    .padding(12)
                     .width(Length::Fill)
                     .style(ui::card_s)
             ]
@@ -2442,10 +2864,48 @@ pub fn own_cards(tab: &str) -> bool {
     )
 }
 
+/// Accent-bar note box (like the banners, without a button).
+fn note_box<'a>(p: ui::P, lead: &str, rest: &str) -> El<'a> {
+    container(
+        row![
+            container(Space::new()).width(3).height(Length::Fill).style(ui::fill(|p| p.c3, 0.0)),
+            container(
+                row![
+                    ui::tb(lead.to_string(), 14.0).color(p.fg),
+                    ui::t(rest.to_string(), 14.0).color(p.fg).width(Length::Fill)
+                ]
+                .align_y(Center)
+            )
+            .padding([13, 16])
+            .width(Length::Fill),
+        ]
+        .height(Length::Shrink),
+    )
+    .width(Length::Fill)
+    .style(ui::card_s)
+    .into()
+}
+
+/// Simple table: header row and body rows share the column weights.
+fn grid<'a>(p: ui::P, cols: &[(&str, u16)], rows: Vec<Vec<El<'a>>>) -> El<'a> {
+    let mut c = column![th_row(
+        p,
+        cols.iter().map(|(l, w)| (*l, Length::FillPortion(*w))).collect()
+    )];
+    for cells in rows {
+        let mut r = row![].spacing(12).align_y(Center);
+        for (i, e) in cells.into_iter().enumerate() {
+            r = r.push(container(e).width(Length::FillPortion(cols.get(i).map(|c| c.1).unwrap_or(1))));
+        }
+        c = c.push(ui::hline(|p| p.bd)).push(container(r).padding([14, 20]));
+    }
+    c.into()
+}
+
 fn th_row<'a>(p: ui::P, cols: Vec<(&str, Length)>) -> El<'a> {
     let mut r = row![].spacing(12).align_y(Center);
     for (l, w) in cols {
-        r = r.push(container(ui::tm(l.to_string(), 14.0).color(p.mfg)).width(w));
+        r = r.push(container(ui::tm(l.to_string(), 12.0).color(p.mfg)).width(w));
     }
     container(r)
         .padding([10, 20])
