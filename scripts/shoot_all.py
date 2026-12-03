@@ -26,7 +26,7 @@ PAGES = [("dashboard", 124, 0), ("tasks", 162, 0), ("people", 230, 0), ("compani
          ("conversations", 633, 0), ("meetings", 671, 0), ("contracts", 709, 0), ("followups", 747, 0), ("research", 815, 0)]
 # below the fold: scroll sidebar to the bottom, then y positions measured from the bottom screenshot
 # y positions with the sidebar scrolled to the bottom
-BOTTOM = [("campaigns", 632), ("schedule", 670), ("reports", 739), ("settings", 777), ("help", 815)]
+BOTTOM = [("research", 564), ("campaigns", 632), ("schedule", 670), ("reports", 739), ("settings", 777), ("help", 815)]
 with sync_playwright() as p:
     b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
     ctx = b.new_context(viewport={"width": w, "height": h})
@@ -50,11 +50,13 @@ with sync_playwright() as p:
         if NARROW:
             reopen()
         page.mouse.move(130, 500); page.mouse.wheel(0, 3000); page.wait_for_timeout(400)
-        page.mouse.click(130, y); page.wait_for_timeout(1800)
+        page.mouse.click(130, y - (900 - h if NARROW else 0)); page.wait_for_timeout(1800)
         page.screenshot(path=os.path.join(OUT, f"app-{name}{suffix}.png"))
     for name, y, _ in PAGES:
         if only and name not in only:
             continue
+        if NARROW and name == "research":
+            continue  # captured from the bottom list above
         if NARROW:
             reopen()
         page.mouse.move(130, 400); page.mouse.wheel(0, -3000); page.wait_for_timeout(300)

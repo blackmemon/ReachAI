@@ -516,6 +516,14 @@ pub fn scrim_s(th: &Theme) -> container::Style {
         ..Default::default()
     }
 }
+/// A thin horizontal line of a fixed width (inside a horizontally scrolling area).
+pub fn hline_w<'a, M: 'a>(color: impl Fn(P) -> Color + 'static, w: f32) -> Element<'a, M> {
+    container(Space::new())
+        .width(w)
+        .height(1)
+        .style(fill(color, 0.0))
+        .into()
+}
 /// A thin line (1 px) in a token colour.
 pub fn hline<'a, M: 'a>(color: impl Fn(P) -> Color + 'static) -> Element<'a, M> {
     container(Space::new())
@@ -685,6 +693,37 @@ pub fn input<'a, M: Clone + 'a>(ph: &str, v: &str) -> text_input::TextInput<'a, 
         .font(font(Weight::Normal))
         .style(input_style)
 }
+/// Separate values of one cell, each in its own box. Boxes that do not fit in `max_w` become "+N".
+pub fn chips<'a, M: 'a>(p: P, parts: &[String], max_w: f32) -> Element<'a, M> {
+    let mut r = iced::widget::row![]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+    let mut used = 0.0;
+    for (i, part) in parts.iter().enumerate() {
+        let w = text_w(part, 12.0) + 18.0;
+        let more = parts.len() - i;
+        // keep room for the "+N" box when more values follow
+        let reserve = if more > 1 { 34.0 } else { 0.0 };
+        if used + w + reserve > max_w && i > 0 {
+            r = r.push(chip_box(p, format!("+{more}")));
+            return r.into();
+        }
+        used += w + 6.0;
+        r = r.push(chip_box(p, part.clone()));
+    }
+    r.into()
+}
+fn chip_box<'a, M: 'a>(p: P, label: String) -> Element<'a, M> {
+    container(
+        tm(label, 12.0)
+            .color(p.fg)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([2, 8])
+    .style(outline(|p| p.mutc, |p| p.bd, 6.0))
+    .into()
+}
+
 /// A secret field with a Show / Hide button next to it (one look for every secret field).
 /// `show` is the revealed state; `toggle` is the message the button sends.
 pub fn secret_row<'a, M: Clone + 'a>(
@@ -738,23 +777,93 @@ pub fn menu_style(th: &Theme) -> iced::overlay::menu::Style {
         shadow: Shadow::default(),
     }
 }
-pub fn pick<'a, T, L, V, M>(
-    options: L,
-    selected: Option<V>,
-    on: impl Fn(T) -> M + 'a,
-) -> pick_list::PickList<'a, T, L, V, M>
+/// Menu events of a dropdown (open / closed). The app message type implements `From<MenuEv>`.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuEv(pub bool);
+
+thread_local! { static MENU_EPOCH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
+/// Closes every open dropdown menu (Escape). The pick list keeps its "open" flag in widget state, and
+/// the state is dropped when the widget at that place in the tree changes type, so the next view wraps
+/// the lists differently (see `menu_wrap`).
+pub fn reset_menus() {
+    MENU_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
+}
+
+/// Wraps a dropdown so that `reset_menus` drops its open state.
+pub fn menu_wrap<'a, M: 'a>(e: impl Into<Element<'a, M>>, width: Length) -> Element<'a, M> {
+    let e: Element<'a, M> = e.into();
+    if MENU_EPOCH.with(|e| e.get()) % 2 == 0 {
+        container(e).width(width).into()
+    } else {
+        iced::widget::column![e].width(width).into()
+    }
+}
+
+/// A dropdown with the app style. Use `.placeholder()` and `.width()`, then `.into()`.
+pub struct Pick<'a, T, L, V, M>
+where
+    T: ToString + PartialEq + Clone,
+    L: std::borrow::Borrow<[T]>,
+    V: std::borrow::Borrow<T>,
+{
+    inner: pick_list::PickList<'a, T, L, V, M>,
+    width: Length,
+}
+
+impl<'a, T, L, V, M> Pick<'a, T, L, V, M>
 where
     T: ToString + PartialEq + Clone + 'a,
     L: std::borrow::Borrow<[T]> + 'a,
     V: std::borrow::Borrow<T> + 'a,
-    M: Clone,
+    M: Clone + 'a,
 {
-    pick_list(options, selected, on)
-        .text_size(14)
-        .padding([9.0, 12.0])
-        .font(font(Weight::Normal))
-        .style(pick_style)
-        .menu_style(menu_style)
+    pub fn placeholder(mut self, p: impl Into<String>) -> Self {
+        self.inner = self.inner.placeholder(p);
+        self
+    }
+    pub fn width(mut self, w: impl Into<Length>) -> Self {
+        let w = w.into();
+        self.inner = self.inner.width(w);
+        self.width = w;
+        self
+    }
+}
+
+impl<'a, T, L, V, M> From<Pick<'a, T, L, V, M>> for Element<'a, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone + 'a,
+{
+    fn from(p: Pick<'a, T, L, V, M>) -> Self {
+        menu_wrap(p.inner, p.width)
+    }
+}
+
+pub fn pick<'a, T, L, V, M>(
+    options: L,
+    selected: Option<V>,
+    on: impl Fn(T) -> M + 'a,
+) -> Pick<'a, T, L, V, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone + From<MenuEv> + 'a,
+{
+    Pick {
+        inner: pick_list(options, selected, on)
+            .text_size(14)
+            .padding([9.0, 12.0])
+            .font(font(Weight::Normal))
+            .style(pick_style)
+            .menu_style(menu_style)
+            .on_open(M::from(MenuEv(true)))
+            .on_close(M::from(MenuEv(false))),
+        width: Length::Shrink,
+    }
 }
 pub fn check_style(th: &Theme, st: checkbox::Status) -> checkbox::Style {
     let p = pal(th);

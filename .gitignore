@@ -24,3 +24,4 @@ rustc-ice-*.txt
 #.idea/
 scripts/_import_477.csv
 scripts/_perf_*.json
+scripts/_import_messy.csv

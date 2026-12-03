@@ -2127,30 +2127,73 @@ fn contracts(s: &State, p: ui::P) -> El<'_> {
 fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     let f = |k: &str| r.fields.get(k).cloned().unwrap_or_default();
     let st = f("status");
-    let steps = ["Proposal", "Offer sent", "Active", "Completed", "Closed"];
-    let at = steps.iter().position(|x| *x == st).unwrap_or(0);
-    let mut bar = row![].spacing(6).align_y(Center);
-    for (i, n) in steps.iter().enumerate() {
-        let done = i <= at && steps.contains(&st.as_str());
-        bar = bar.push(
-            container(ui::tm(n.to_string(), 12.0).color(if done {
-                iced::Color::WHITE
-            } else {
-                p.mfg
-            }))
-            .padding([6, 12])
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .style(move |_: &Theme| container::Style {
-                background: Some(iced::Background::Color(if done { p.pri } else { p.mutc })),
-                border: iced::border::rounded(6),
-                ..Default::default()
-            }),
-        );
+    // The eight steps of the artifact; the stored status says which one is current.
+    let steps = [
+        "Proposal and interview",
+        "Contract offer",
+        "Offer review",
+        "Accept or reject",
+        "Contract activation",
+        "Work in progress",
+        "Contract completion",
+        "Contract closure",
+    ];
+    let at = match st.as_str() {
+        "Proposal" => 0,
+        "Offer sent" => 1,
+        "Offer review" => 2,
+        "Accepted" | "Rejected" => 3,
+        "Active" => 5,
+        "Completed" => 6,
+        "Closed" => 7,
+        _ => 0,
+    };
+    let pill = |i: usize| -> El<'a> {
+        let cur = i == at;
+        let past = i < at;
+        container(
+            row![
+                container(ui::tm((i + 1).to_string(), 11.0).color(p.fg))
+                    .center(20)
+                    .style(ui::fill(|p| p.mutc, 10.0)),
+                if cur {
+                    ui::tb(steps[i].to_string(), 13.0).color(p.fg)
+                } else {
+                    ui::tm(steps[i].to_string(), 13.0).color(if past { p.fg } else { p.mfg })
+                }
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([6, 12])
+        .style(ui::outline(
+            |p| p.card,
+            move |p| if cur { p.pri_ink } else { p.bd },
+            8.0,
+        ))
+        .into()
+    };
+    let mut line1 = row![].spacing(8);
+    let mut line2 = row![].spacing(8);
+    for i in 0..steps.len() {
+        if i < 6 {
+            line1 = line1.push(pill(i));
+        } else {
+            line2 = line2.push(pill(i));
+        }
     }
+    let bar: El = if narrow() {
+        let mut c = column![].spacing(8);
+        for i in 0..steps.len() {
+            c = c.push(pill(i));
+        }
+        c.into()
+    } else {
+        column![line1, line2].spacing(8).into()
+    };
     let mut top = row![
         back_btn(p, "All contracts"),
-        ui::tb(f("contract"), 20.0).color(p.fg),
+        ui::tb(f("contract"), 16.0).color(p.fg),
         ui::badge(st.clone(), ui::status_kind(&st)),
         Space::new().width(Length::Fill),
     ]
@@ -2158,29 +2201,120 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     .align_y(Center);
     if can(s, "contracts", "edit") {
         top = top.push(
-            ui::btn(p, ui::K::Out, "Edit contract", Some("edit"), true)
-                .on_press(Msg::EditDrawer(true)),
+            ui::btn(p, ui::K::Out, "Edit", Some("edit"), true).on_press(Msg::EditDrawer(true)),
         );
     }
-    let names = ["Overview", "Payments"];
-    let body: El = if s.ptab == 1 {
-        milestones_view(s, p)
-    } else {
-        let mut g = column![].spacing(16);
-        for pair in [
-            [("Client", f("client")), ("Type", f("type"))],
-            [("Value", f("value")), ("Status", st.clone())],
-            [("Start", f("start_date")), ("End", f("end_date"))],
-        ] {
-            g = g.push(
+    let names = [
+        "Overview",
+        "Milestones",
+        "Work diary",
+        "Payments",
+        "Feedback",
+        "Activity",
+    ];
+    let money = |v: &str| -> String {
+        if v.is_empty() {
+            String::new()
+        } else {
+            format!("${}", commas(v))
+        }
+    };
+    let body: El = match s.ptab {
+        1 => milestones_view(s, p),
+        3 => {
+            // Payments: the stored contract value against the milestones (paid and not yet paid).
+            let (mut paid, mut open) = (0i64, 0i64);
+            for m in &s.extra.miles {
+                let c = m["amount_cents"].as_i64().unwrap_or(0);
+                if sv(&m["state"]) == "paid" {
+                    paid += c;
+                } else {
+                    open += c;
+                }
+            }
+            let cents = |c: i64| format!("${}", commas(&format!("{}", c / 100)));
+            column![
                 row![
-                    kv(p, pair[0].0, pair[0].1.clone()),
-                    kv(p, pair[1].0, pair[1].1.clone())
+                    kv(p, "Total amount", money(&f("value"))),
+                    kv(p, "Paid milestones", cents(paid)),
+                    kv(p, "Milestones not paid yet", cents(open)),
                 ]
                 .spacing(16),
-            );
+                ui::muted(
+                    p,
+                    "Fees and withdrawals are not stored (Not built). Add milestones on the Milestones tab.",
+                    12.0
+                ),
+            ]
+            .spacing(12)
+            .into()
         }
-        g.into()
+        2 | 4 | 5 => {
+            let what = [
+                "",
+                "",
+                "The work diary",
+                "",
+                "Feedback",
+                "The activity history",
+            ][s.ptab];
+            empty_note(
+                p,
+                &format!("{what} is not stored for contracts yet (Not built)."),
+            )
+        }
+        _ => {
+            let cell = |label: &str, v: String, link: Option<&'static str>| -> El<'a> {
+                let val: El = if v.is_empty() {
+                    ui::muted(p, "Not added", 14.0).into()
+                } else if let Some(pg) = link {
+                    button(ui::link_text(v, 14.0, ui::link_color(p)))
+                        .style(ui::plain_style)
+                        .padding(0)
+                        .on_press(Msg::Go(pg.into()))
+                        .into()
+                } else {
+                    ui::tm(v, 14.0).color(p.fg).into()
+                };
+                column![
+                    column![ui::muted(p, label.to_string(), 12.0), val].spacing(2),
+                    Space::new().height(8),
+                    ui::hline(|p| p.bd)
+                ]
+                .width(Length::FillPortion(1))
+                .into()
+            };
+            let all: Vec<El> = vec![
+                cell("Client", f("client"), Some("companies")),
+                cell("Associated person", f("person"), Some("people")),
+                cell("Contract type", f("type"), None),
+                cell("Status", st.clone(), None),
+                cell("Total amount", money(&f("value")), None),
+                cell("Start date", f("start"), None),
+                cell("End date", f("end"), None),
+            ];
+            // 4 values per line, 2 on a tablet, 1 on a phone
+            let per = if phone() {
+                1
+            } else if narrow() {
+                2
+            } else {
+                4
+            };
+            let mut g = column![].spacing(16);
+            let mut it = all.into_iter().peekable();
+            while it.peek().is_some() {
+                let mut rw = row![].spacing(24);
+                for _ in 0..per {
+                    rw = rw.push(
+                        it.next()
+                            .unwrap_or_else(|| Space::new().width(Length::FillPortion(1)).into()),
+                    );
+                }
+                g = g.push(rw);
+            }
+            g.into()
+        }
     };
     column![
         card(container(top).padding([14, 20])),
@@ -2188,7 +2322,7 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
         tabs(s, &names),
         card(container(body).padding(20)),
     ]
-    .spacing(16)
+    .spacing(12)
     .into()
 }
 
@@ -2385,6 +2519,49 @@ pub fn detail<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
 
 // ---------------------------------------------------------------- research
 
+/// One dropdown per column that filters the table by a value (All x, then the values on the page).
+fn filter_row<'a>(s: &'a State, p: ui::P, cols: &[(&'static str, &'static str)]) -> El<'a> {
+    let res = registry::resource(&s.tbl.res);
+    let mut r = row![].spacing(8).align_y(Center);
+    for (key, all) in cols {
+        let col = res.and_then(|x| x.col(key));
+        let mut opts: Vec<String> = match col {
+            Some(c) if c.kind == ColKind::Select => {
+                c.options.iter().map(|o| o.to_string()).collect()
+            }
+            _ => {
+                let mut v: Vec<String> = rows_of_tbl(s)
+                    .iter()
+                    .map(|r| fv(r, key))
+                    .filter(|x| !x.is_empty())
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            }
+        };
+        let sel = s
+            .tbl
+            .q
+            .filters
+            .iter()
+            .find(|f| f.col == *key)
+            .map(|f| f.value.clone())
+            .unwrap_or_else(|| all.to_string());
+        opts.insert(0, all.to_string());
+        let k = key.to_string();
+        let all2 = all.to_string();
+        r = r.push(
+            ui::pick(opts, Some(sel), move |v| {
+                Msg::FilterPick(k.clone(), if v == all2 { "Any".into() } else { v })
+            })
+            .width(Length::Fixed(160.0)),
+        );
+    }
+    let _ = p;
+    r.into()
+}
+
 fn research(s: &State, p: ui::P) -> El<'_> {
     let mut r = row![].spacing(2);
     for (i, (l, key)) in registry::RESEARCH_TABS.iter().enumerate() {
@@ -2399,34 +2576,98 @@ fn research(s: &State, p: ui::P) -> El<'_> {
         .style(ui::outline(|p| p.mutc, |p| p.bd, 8.0))
         .into();
     let body: El = match s.tbl.res.as_str() {
-        "r_ai" => {
+        "r_ai" | "r_ai_contacts" | "r_ai_lists" => {
+            // Companies / Contacts / Lists switch (three stored lists of research results)
+            let cur = s.tbl.res.as_str();
+            let mut seg = row![].spacing(2);
+            for (l, k) in [
+                ("Companies", "r_ai"),
+                ("Contacts", "r_ai_contacts"),
+                ("Lists", "r_ai_lists"),
+            ] {
+                seg = seg.push(tab_btn(l, cur == k, Msg::Go(format!("research-view:{k}"))));
+            }
+            let rows = rows_of_tbl(s);
+            let avg = {
+                let v: Vec<f64> = rows
+                    .iter()
+                    .filter_map(|r| fv(r, "progress").parse::<f64>().ok())
+                    .collect();
+                if cur != "r_ai" || v.is_empty() {
+                    "-".to_string()
+                } else {
+                    format!("{:.0}%", v.iter().sum::<f64>() / v.len() as f64)
+                }
+            };
             let kp = kpis(
                 p,
                 vec![
                     ("Companies", count_of(s, "r_ai"), "box"),
                     ("Contacts", count_of(s, "r_ai_contacts"), "user"),
                     (
-                        "Active",
+                        "Qualified",
                         kc(s, "r_ai", "status", "Active").to_string(),
                         "check",
                     ),
-                    ("Lists", count_of(s, "r_ai_lists"), "list"),
+                    ("Average progress", avg, "chart"),
                 ],
             );
+            let assistant = card(
+                container(
+                    column![
+                        ui::tb("Research assistant", 14.0).color(p.fg),
+                        ui::muted(p, "Describe the companies or people you want to find. ReachAI collects the results into the tables below.", 12.0),
+                        note_box(p, "", "Searching the web for new companies needs an AI provider with web search, which is not built. Add companies and contacts by hand with the buttons below."),
+                    ]
+                    .spacing(8),
+                )
+                .padding(20),
+            );
+            let filters: El = match cur {
+                "r_ai" => filter_row(
+                    s,
+                    p,
+                    &[
+                        ("industry", "All industries"),
+                        ("location", "All locations"),
+                        ("company_size", "All sizes"),
+                        ("status", "All statuses"),
+                    ],
+                ),
+                "r_ai_contacts" => filter_row(
+                    s,
+                    p,
+                    &[
+                        ("job_title", "All job titles"),
+                        ("company", "All companies"),
+                        ("location", "All locations"),
+                        ("status", "All statuses"),
+                    ],
+                ),
+                _ => filter_row(s, p, &[("type", "All types"), ("status", "All statuses")]),
+            };
+            let (title, add) = match cur {
+                "r_ai" => ("Companies", "Add company"),
+                "r_ai_contacts" => ("Contacts", "Add contact"),
+                _ => ("Lists", "Add list"),
+            };
             column![
+                assistant,
                 kp,
+                container(seg).padding(3).style(ui::fill(|p| p.mutc, 10.0)),
+                filters,
                 table_card(
                     s,
                     &TblOpts {
-                        title: Some("Results".into()),
-                        add_label: Some("Add company".into()),
-                        square: true,
-                        avatars: Some(true),
+                        title: Some(title.into()),
+                        add_label: Some(add.into()),
+                        square: cur == "r_ai",
+                        avatars: Some(cur != "r_ai_lists"),
                         ..Default::default()
                     }
                 )
             ]
-            .spacing(16)
+            .spacing(12)
             .into()
         }
         "r_comp" => {
@@ -2443,6 +2684,16 @@ fn research(s: &State, p: ui::P) -> El<'_> {
             );
             column![
                 kp,
+                filter_row(
+                    s,
+                    p,
+                    &[
+                        ("industry", "All industries"),
+                        ("location", "All locations"),
+                        ("company_size", "All sizes"),
+                        ("threat_level", "All threat levels")
+                    ]
+                ),
                 table_card(
                     s,
                     &TblOpts {

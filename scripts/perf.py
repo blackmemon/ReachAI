@@ -31,8 +31,9 @@ def measure(page, name, action, settle=700):
     for t in d["e"]:
         nxt = [x for x in d["p"] if x >= t]
         if nxt: lat.append(nxt[0] - t)
-    s = samples.setdefault(name, {"first": [], "busy": []})
+    s = samples.setdefault(name, {"first": [], "busy": [], "settled": []})
     if lat: s["first"].append(statistics.median(lat))
+    if d["e"] and d["p"]: s["settled"].append(max(d["p"]) - d["e"][0])
     s["busy"].append(sum(x[1] for x in d["lt"]))
 
 with sync_playwright() as p:
@@ -47,6 +48,7 @@ with sync_playwright() as p:
     m, k = page.mouse, page.keyboard
     def to(y):
         m.click(130, 124); page.wait_for_timeout(700); m.click(130, y); page.wait_for_timeout(2300)
+        m.move(1000, 140); m.wheel(0, -3000); page.wait_for_timeout(400)   # page back to the top (older builds scroll the page)
     for run in range(RUNS):
         measure(page, "open_page_people", lambda: (m.click(130, 124), page.wait_for_timeout(700), page.evaluate("window.__p=[];window.__e=[];window.__lt=[]"), m.click(130, 230)), 2000)
         page.wait_for_timeout(1500)
@@ -71,6 +73,7 @@ with sync_playwright() as p:
 out = {}
 for n, s in samples.items():
     out[n] = {"first_ms_median": round(statistics.median(s["first"])) if s["first"] else None,
+              "settled_ms_median": round(statistics.median(s["settled"])) if s["settled"] else None,
               "busy_ms_median": round(statistics.median(s["busy"])), "runs": len(s["busy"])}
-    print(f"{n:28s} first {out[n]['first_ms_median']}  busy {out[n]['busy_ms_median']}  (n={out[n]['runs']})")
+    print(f"{n:28s} first {out[n]['first_ms_median']}  settled {out[n]['settled_ms_median']}  busy {out[n]['busy_ms_median']}  (n={out[n]['runs']})")
 json.dump(out, open(os.path.join(HERE, f"_perf_{LABEL}.json"), "w"), indent=1)

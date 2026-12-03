@@ -109,8 +109,24 @@ struct ExportDlg {
     job: Option<Value>,
 }
 
+/// One cell of the import preview: the file value, the automatically formatted values (one box each),
+/// and the values as the user left them.
+struct PvCell {
+    key: String,
+    label: String,
+    original: String,
+    formatted: Vec<String>,
+    parts: Vec<String>,
+}
+
+struct PvRow {
+    row: usize,
+    cells: Vec<PvCell>,
+}
+
 #[derive(Default)]
 struct ImportDlg {
+    preview: Vec<PvRow>,
     res: String,
     upload: Option<Value>,
     mapping: Vec<Option<String>>,
@@ -195,6 +211,10 @@ struct Extra {
 }
 
 struct State {
+    /// a dropdown menu is open (Escape closes it before the drawer or dialog)
+    menu_open: bool,
+    tbl_x: f32,
+    tbl_y: f32,
     extra: Extra,
     api: Api,
     me: Option<Me>,
@@ -259,6 +279,13 @@ enum Msg {
     TabKey(bool),
     /// Escape: close the dialog, the filter drawer or the open drawer.
     EscKey,
+    /// A dropdown menu opened (true) or closed (false).
+    Menu(bool),
+    ImPreview(Result<Value, String>),
+    /// preview row, cell, value (box) and the new text
+    PvEdit(usize, usize, usize, String),
+    /// A table piece scrolled (x, y, source: 0 header, 1 middle, 2 name column, 3 Actions column): keeps the others in step.
+    TblScroll(Option<f32>, Option<f32>, u8),
     /// Ctrl/Cmd+V pressed: tell the user if the browser refused clipboard access.
     PasteKey,
     AcSeqs(Result<Value, String>),
@@ -424,6 +451,9 @@ fn boot() -> (State, Task<Msg>) {
         me: None,
         auth_tab: 0,
         revealed: Default::default(),
+        menu_open: false,
+        tbl_x: 0.0,
+        tbl_y: 0.0,
         booted: false,
         dark: theme::saved_dark(),
         sb_open: false,
@@ -537,6 +567,8 @@ fn load_table(s: &mut State) -> Task<Msg> {
 
 fn go(s: &mut State, page: String) -> Task<Msg> {
     s.revealed.clear();
+    s.tbl_x = 0.0;
+    s.tbl_y = 0.0;
     s.record = None;
     s.dialog = Dialog::None;
     s.notice = None;
@@ -751,6 +783,15 @@ fn settings_load(s: &mut State) -> Task<Msg> {
 }
 
 fn update(s: &mut State, m: Msg) -> Task<Msg> {
+    // A selection closes the menu without telling us, so any other message clears the flag.
+    if s.menu_open
+        && !matches!(
+            m,
+            Msg::Menu(_) | Msg::EscKey | Msg::TabKey(_) | Msg::PasteKey | Msg::TblScroll(..)
+        )
+    {
+        s.menu_open = false;
+    }
     match m {
         Msg::Reveal(k) => {
             if !s.revealed.remove(&k) {
@@ -821,6 +862,19 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         }
         Msg::Go(p) => {
             s.sb_open = false;
+            if let Some(k) = p.strip_prefix("research-view:") {
+                // Research > ReachAI: switch between companies, contacts and lists
+                s.tbl = Table {
+                    res: k.into(),
+                    q: ListQuery {
+                        page: 1,
+                        page_size: 25,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                return load_table(s);
+            }
             if let Some(i) = p
                 .strip_prefix("research:")
                 .and_then(|i| i.parse::<usize>().ok())
@@ -1170,6 +1224,42 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                     "Paste is blocked. Allow clipboard access for this site in the browser (lock icon next to the address), then try again.".into(),
                 );
             }
+        }
+        Msg::Menu(b) => s.menu_open = b,
+        Msg::TblScroll(x, y, src) => {
+            let nx = x.unwrap_or(s.tbl_x);
+            let ny = y.unwrap_or(s.tbl_y);
+            let (dx, dy) = ((nx - s.tbl_x).abs() > 0.5, (ny - s.tbl_y).abs() > 0.5);
+            if !dx && !dy {
+                return Task::none();
+            }
+            s.tbl_x = nx;
+            s.tbl_y = ny;
+            let to = |id: &'static str, x: Option<f32>, y: Option<f32>| -> Task<Msg> {
+                iced::widget::operation::scroll_to(
+                    iced::widget::Id::new(id),
+                    iced::widget::scrollable::AbsoluteOffset { x, y },
+                )
+            };
+            let mut tasks = vec![];
+            if src != 0 && dx {
+                tasks.push(to("tbl-head", Some(nx), None));
+            }
+            if src != 1 {
+                tasks.push(to("tbl-mid", dx.then_some(nx), dy.then_some(ny)));
+            }
+            if src != 2 && dy {
+                tasks.push(to("tbl-left", None, Some(ny)));
+            }
+            if src != 3 && dy {
+                tasks.push(to("tbl-acts", None, Some(ny)));
+            }
+            return Task::batch(tasks);
+        }
+        Msg::EscKey if s.menu_open => {
+            // the top layer is the dropdown: close only that
+            s.menu_open = false;
+            ui::reset_menus();
         }
         Msg::EscKey => {
             if !matches!(s.dialog, Dialog::None) {
@@ -1668,6 +1758,7 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 d.summary = None;
                 d.ran = false;
             }
+            return import_preview(s);
         }
         Msg::Uploaded(Err(e)) => err(s, e),
         Msg::Map(i, label) => {
@@ -1680,6 +1771,59 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                         .find(|c| c.label == label)
                         .map(|c| c.key.to_string());
                 }
+                d.summary = None;
+            }
+            return import_preview(s);
+        }
+        Msg::ImPreview(Ok(v)) => {
+            if let Dialog::Import(d) = &mut s.dialog {
+                d.preview = v["rows"]
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|r| PvRow {
+                                row: r["row"].as_u64().unwrap_or(0) as usize,
+                                cells: r["cells"]
+                                    .as_array()
+                                    .map(|cs| {
+                                        cs.iter()
+                                            .map(|c| {
+                                                let f = sv(&c["formatted"]);
+                                                let parts: Vec<String> = f
+                                                    .split("; ")
+                                                    .filter(|x| !x.is_empty())
+                                                    .map(|x| x.to_string())
+                                                    .collect();
+                                                PvCell {
+                                                    key: sv(&c["key"]),
+                                                    label: sv(&c["label"]),
+                                                    original: sv(&c["original"]),
+                                                    formatted: parts.clone(),
+                                                    parts,
+                                                }
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+        }
+        Msg::ImPreview(Err(e)) => err(s, e),
+        Msg::PvEdit(r, c, p, v) => {
+            if let Dialog::Import(d) = &mut s.dialog {
+                if let Some(x) = d
+                    .preview
+                    .get_mut(r)
+                    .and_then(|row| row.cells.get_mut(c))
+                    .and_then(|cell| cell.parts.get_mut(p))
+                {
+                    *x = v;
+                }
+                // a corrected value changes what the check would say
+                d.summary = None;
             }
         }
         Msg::OnDup(v) => {
@@ -2055,7 +2199,19 @@ fn import_go(s: &mut State) -> Task<Msg> {
             return Task::none();
         };
         let check_only = d.summary.is_none();
-        let body = json!({"mapping": d.mapping, "on_duplicate": d.on_dup});
+        // values the user corrected in the preview
+        let overrides: Vec<Value> = d
+            .preview
+            .iter()
+            .flat_map(|r| {
+                r.cells.iter().filter_map(move |c| {
+                    let now = c.parts.join("; ");
+                    (now != c.formatted.join("; "))
+                        .then(|| json!({"row": r.row, "key": c.key, "value": now}))
+                })
+            })
+            .collect();
+        let body = json!({"mapping": d.mapping, "on_duplicate": d.on_dup, "overrides": overrides});
         if check_only {
             return Task::perform(
                 s.api
@@ -2072,6 +2228,23 @@ fn import_go(s: &mut State) -> Task<Msg> {
                 .call("POST", format!("/api/imports/{job}/run"), Some(body)),
             Msg::ImStarted,
         );
+    }
+    Task::none()
+}
+
+/// Asks the server for the first rows of the file with the automatically formatted values.
+fn import_preview(s: &mut State) -> Task<Msg> {
+    if let Dialog::Import(d) = &s.dialog {
+        if let Some(job) = d.job.clone() {
+            return Task::perform(
+                s.api.clone().call(
+                    "POST",
+                    format!("/api/imports/{job}/preview"),
+                    Some(json!({"mapping": d.mapping})),
+                ),
+                Msg::ImPreview,
+            );
+        }
     }
     Task::none()
 }
@@ -2152,6 +2325,7 @@ fn meta(k: &str) -> (&'static str, &'static str) {
 }
 
 thread_local! { static WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1440.0) }; }
+thread_local! { static HEIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(900.0) }; }
 fn narrow() -> bool {
     WIDTH.with(|w| w.get()) < 1024.0
 }
@@ -2168,6 +2342,7 @@ fn view(s: &State) -> El<'_> {
     }
     iced::widget::responsive(move |size| {
         WIDTH.with(|w| w.set(size.width));
+        HEIGHT.with(|h| h.set(size.height));
         view_inner(s)
     })
     .into()
@@ -2858,7 +3033,31 @@ fn view_dash(s: &State) -> El<'_> {
 const ROW_H: f32 = 65.0;
 const HEAD_H: f32 = 36.0;
 
-fn cell<'a>(p: ui::P, c: &shared::Column, v: String, link: bool, o: &TblOpts) -> El<'a> {
+/// Cuts a text to fit `max` pixels and ends it with an ellipsis. The bool says if it was cut.
+fn ellipsize(v: &str, size: f32, max: f32) -> (String, bool) {
+    if ui::text_w(v, size) <= max {
+        return (v.to_string(), false);
+    }
+    let dots = ui::text_w("…", size);
+    let mut out = String::new();
+    for ch in v.chars() {
+        out.push(ch);
+        if ui::text_w(&out, size) + dots > max {
+            out.pop();
+            break;
+        }
+    }
+    (format!("{}…", out.trim_end()), true)
+}
+
+fn cell<'a>(
+    p: ui::P,
+    c: &shared::Column,
+    v: String,
+    link: bool,
+    o: &TblOpts,
+    max_w: f32,
+) -> El<'a> {
     if c.key == "missing" && !v.is_empty() {
         let mut r = row![].spacing(6).align_y(iced::Alignment::Center);
         for part in v.split(", ") {
@@ -2907,21 +3106,56 @@ fn cell<'a>(p: ui::P, c: &shared::Column, v: String, link: bool, o: &TblOpts) ->
     } else {
         v
     };
+    // Several values in one cell (separated by ; or |) are shown as separate boxes.
+    if c.kind == ColKind::Text && !c.key.ends_with("size") {
+        let parts: Vec<String> = v
+            .split([';', '|'])
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        if parts.len() > 1 {
+            return ui::chips(p, &parts, max_w);
+        }
+    }
+    // Long text is cut with an ellipsis so it never runs into the next column; the full text is a tooltip.
+    let is_badge = c.key == "status"
+        || (c.kind == ColKind::Select && ["priority", "outcome", "state"].contains(&c.key));
+    let (shown, cut) = if is_badge {
+        (v.clone(), false)
+    } else {
+        ellipsize(&v, 14.0, max_w)
+    };
+    let full = v.clone();
+    let tip = move |e: El<'a>| -> El<'a> {
+        if cut {
+            iced::widget::tooltip(
+                e,
+                container(ui::t(full.clone(), 12.0).color(p.fg))
+                    .padding([4, 8])
+                    .style(ui::card_s),
+                iced::widget::tooltip::Position::Top,
+            )
+            .into()
+        } else {
+            e
+        }
+    };
+    let v = shown;
     if link {
-        return button(ui::link_text(v, 14.0, ui::link_color(p)))
+        return tip(button(ui::link_text(v, 14.0, ui::link_color(p)))
             .style(ui::plain_style)
             .padding(0)
-            .into();
+            .into());
     }
     if c.key == "status"
         || (c.kind == ColKind::Select && ["priority", "outcome", "state"].contains(&c.key))
     {
         return ui::badge(v.clone(), ui::status_kind(&v));
     }
-    ui::t(v, 14.0)
+    tip(ui::t(v, 14.0)
         .color(p.fg)
         .wrapping(iced::widget::text::Wrapping::None)
-        .into()
+        .into())
 }
 
 /// Width of one table column: widest of header and cells (like the artifact's auto-sized table).
@@ -3291,7 +3525,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         bottom: 0.0,
         left: if o.no_select { 20.0 } else { 12.0 },
     };
-    let mut left = column![
+    let left_head = column![
         container(
             row![
                 if o.no_select {
@@ -3311,6 +3545,8 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         .center_y(HEAD_H),
         ui::hline(|p| p.bd)
     ];
+    let mid_w = widths.iter().skip(1).sum::<f32>() + if phone() { act_w } else { 0.0 };
+    let mut left = column![];
     let mut right_head = row![];
     for (i, c) in cols.iter().enumerate().skip(1) {
         right_head = right_head.push(sort_btn(c, widths[i], 12.0));
@@ -3338,14 +3574,16 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     } else {
         act_head.into()
     };
-    let mut acts = column![
+    let acts_head = column![
         container(act_head).height(HEAD_H).center_y(HEAD_H),
         ui::hline(|p| p.bd)
     ];
-    let mut right = column![
+    let mut acts = column![];
+    let right_head_col = column![
         container(right_head).height(HEAD_H).center_y(HEAD_H),
         ui::hline(|p| p.bd)
     ];
+    let mut right = column![];
     for r in rows {
         let name = r.data.get(cols[0].key).map(sv).unwrap_or_default();
         let id = r.id.clone();
@@ -3354,6 +3592,11 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         } else {
             name.clone()
         };
+        let (disp, _) = ellipsize(
+            &shown,
+            14.0,
+            (name_w - 24.0 - if show_av { 40.0 } else { 0.0 }).max(40.0),
+        );
         let mut nm = row![if o.no_select {
             Element::from(Space::new())
         } else {
@@ -3379,12 +3622,12 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
                 iced::font::Weight::Semibold,
             )
         } else if o.plain_name {
-            ui::t(shown.clone(), 14.0)
+            ui::t(disp.clone(), 14.0)
                 .color(p.fg)
                 .wrapping(iced::widget::text::Wrapping::None)
                 .into()
         } else {
-            ui::link_text(shown.clone(), 14.0, ui::link_color(p))
+            ui::link_text(disp.clone(), 14.0, ui::link_color(p))
         })
         .style(ui::plain_style)
         .padding(0)
@@ -3426,7 +3669,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             }
             let link = o.link_cols.contains(&c.key);
             rr = rr.push(
-                container(cell(p, c, v, link, o))
+                container(cell(p, c, v, link, o, widths[i] - 20.0))
                     .width(widths[i])
                     .padding([0, 12])
                     .height(ROW_H - 1.0)
@@ -3480,20 +3723,64 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         } else {
             acts = acts.push(column![act_cell, ui::hline(|p| p.bd)]);
         }
-        right = right.push(column![rr, ui::hline(|p| p.bd)]);
+        right = right.push(column![rr, ui::hline_w(|p| p.bd, mid_w)]);
     }
     let lw = chk_w + name_w;
-    let table = row![
-        container(column![left, Space::new().height(36)]).width(lw),
+    // Header row (always visible) + body. The body is four scrollers that are kept in step (see Msg::TblScroll):
+    // the middle one scrolls both ways and keeps its own bars at the bottom and side of the table, the header
+    // follows it sideways, the frozen name column and the frozen Actions column follow it up and down.
+    // (A horizontal scroller inside a vertical one draws nothing with the software renderer, so none are nested.)
+    let no_bar_h = || {
+        scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))
+    };
+    let no_bar_v =
+        || scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(0).scroller_width(0));
+    let side_w = if phone() { 0.0 } else { act_w };
+    let table_head = row![
+        container(left_head).width(lw),
         ui::vline(|p| p.bd, Length::Fill),
-        scrollable(right.push(Space::new().height(36)))
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::default()
-            ))
-            .style(ui::scroll_style)
+        scrollable(right_head_col)
+            .id(iced::widget::Id::new("tbl-head"))
+            .direction(no_bar_h())
+            .on_scroll(|v| Msg::TblScroll(Some(v.absolute_offset().x), None, 0))
             .width(Length::Fill),
-        container(column![acts, Space::new().height(36)]).width(if phone() { 0.0 } else { act_w })
+        container(acts_head).width(side_w)
     ];
+    let body_h = (HEIGHT.with(|h| h.get()) - 427.0)
+        .max(240.0)
+        .min((rows.len() as f32 * ROW_H + 14.0).max(1.0));
+    let left = left.push(Space::new().height(14));
+    let right = right.push(Space::new().height(14));
+    let acts = acts.push(Space::new().height(14));
+    let body_row = row![
+        scrollable(left)
+            .id(iced::widget::Id::new("tbl-left"))
+            .direction(no_bar_v())
+            .on_scroll(|v| Msg::TblScroll(None, Some(v.absolute_offset().y), 2))
+            .width(lw)
+            .height(Length::Fixed(body_h)),
+        ui::vline(|p| p.bd, Length::Fill),
+        scrollable(right)
+            .id(iced::widget::Id::new("tbl-mid"))
+            .direction(scrollable::Direction::Both {
+                vertical: scrollable::Scrollbar::default(),
+                horizontal: scrollable::Scrollbar::default(),
+            })
+            .style(ui::scroll_style)
+            .on_scroll(|v| {
+                let o = v.absolute_offset();
+                Msg::TblScroll(Some(o.x), Some(o.y), 1)
+            })
+            .width(Length::Fill)
+            .height(Length::Fixed(body_h)),
+        scrollable(acts)
+            .id(iced::widget::Id::new("tbl-acts"))
+            .direction(no_bar_v())
+            .on_scroll(|v| Msg::TblScroll(None, Some(v.absolute_offset().y), 3))
+            .width(side_w)
+            .height(Length::Fixed(body_h))
+    ];
+    let table = column![table_head, body_row];
 
     let mut foot_l = format!(
         "Showing {} {} · page {} of {}",
@@ -4160,6 +4447,60 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                     ]
                     .spacing(10),
                 );
+                if !i.preview.is_empty() {
+                    let pp = ui::pal_of(s.dark);
+                    c = c.push(ui::tb("Preview with corrected values", 16.0).color(pp.fg));
+                    c = c.push(ui::muted(
+                        pp,
+                        "Capital letters, spaces and web addresses are fixed automatically. Each value is in its own box. Change any box before you import.",
+                        12.0,
+                    ));
+                    for (ri, r) in i.preview.iter().enumerate().take(6) {
+                        let mut block =
+                            column![ui::muted(pp, format!("File row {}", r.row), 12.0)].spacing(6);
+                        for (ci, cell) in r.cells.iter().enumerate() {
+                            let mut boxes = row![].spacing(6).align_y(iced::Alignment::Center);
+                            for (pi, part) in cell.parts.iter().enumerate() {
+                                let w = (ui::text_w(part, 12.0) + 30.0).clamp(64.0, 240.0);
+                                boxes = boxes.push(
+                                    container(
+                                        ui::input("", part)
+                                            .size(12)
+                                            .padding([4.0, 8.0])
+                                            .on_input(move |v| Msg::PvEdit(ri, ci, pi, v)),
+                                    )
+                                    .width(w),
+                                );
+                            }
+                            if cell.parts.is_empty() {
+                                boxes = boxes.push(ui::muted(pp, "(empty)", 12.0));
+                            }
+                            let changed = cell.original.trim() != cell.parts.join("; ");
+                            let mut line = column![boxes].spacing(2);
+                            if changed && cell.parts == cell.formatted {
+                                line = line.push(ui::muted(
+                                    pp,
+                                    format!("Was: {}", cell.original.trim()),
+                                    11.0,
+                                ));
+                            }
+                            block = block.push(
+                                row![
+                                    container(ui::muted(pp, cell.label.clone(), 12.0)).width(110),
+                                    line
+                                ]
+                                .spacing(8),
+                            );
+                        }
+                        c = c.push(
+                            container(block)
+                                .padding(10)
+                                .width(Length::Fill)
+                                .style(ui::outline(|p| p.card, |p| p.bd, 8.0)),
+                        );
+                    }
+                    c = c.push(ui::muted(pp, format!("Showing the first {} of {} rows. Every other row gets the same automatic formatting.", i.preview.len().min(6), sv(&u["total_rows"])), 12.0));
+                }
                 let label = if i.summary.is_none() {
                     "Check file"
                 } else {
@@ -4784,4 +5125,10 @@ fn view_integrations(s: &State) -> El<'_> {
 
 fn app_theme(s: &State) -> Theme {
     theme::theme(s.dark)
+}
+
+impl From<ui::MenuEv> for Msg {
+    fn from(e: ui::MenuEv) -> Msg {
+        Msg::Menu(e.0)
+    }
 }

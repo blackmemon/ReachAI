@@ -433,3 +433,96 @@ async fn export_works_on_every_record_table_and_reports_clear_errors() {
         403
     );
 }
+
+#[tokio::test]
+async fn import_formats_text_shows_a_preview_and_keeps_the_users_corrections() {
+    let h = Harness::new().await;
+    let u = h.signup("imp6").await;
+    let csv = "Name,Company,Job Title,Industry,Location,Email,Website\n\
+        \"  AbBy RoZEnberg \",MICROSOFT CORPORATION,CHIEF EXECUTIVE OFFICER,IT; healthcare | FINANCE,\"NEW YORK, USA\",John@Example.COM,WWW.Example.COM/Some/Path\n\
+        dAVID miller,google llc,,,,DAVID@GOOGLE.COM,\n";
+    let up = u
+        .upload(
+            "/api/records/people/import/upload",
+            "m.csv",
+            csv.as_bytes().to_vec(),
+        )
+        .await;
+    assert_eq!(up.status, 200, "{:?}", up.body);
+    let job = up.body["job_id"].as_str().unwrap().to_string();
+    let mapping = up.body["suggested"].clone();
+
+    // the preview shows the file value and the formatted value, and saves nothing
+    let pv = u
+        .post(
+            &format!("/api/imports/{job}/preview"),
+            json!({ "mapping": mapping }),
+        )
+        .await;
+    assert_eq!(pv.status, 200, "{:?}", pv.body);
+    let cells = pv.body["rows"][0]["cells"].as_array().unwrap();
+    let get = |k: &str| cells.iter().find(|c| c["key"] == k).unwrap().clone();
+    assert_eq!(get("name")["formatted"], "Abby Rozenberg");
+    assert_eq!(get("name")["original"], "AbBy RoZEnberg");
+    assert_eq!(get("industry")["formatted"], "IT; Healthcare; Finance");
+    assert_eq!(get("email")["formatted"], "john@example.com");
+    assert_eq!(get("website")["formatted"], "www.example.com/Some/Path");
+    assert_eq!(get("location")["formatted"], "New York, USA");
+    assert_eq!(u.get("/api/records/people").await.body["total"], 0);
+
+    // a value the user corrected in the preview wins over the automatic formatting
+    let opts = json!({"mapping": mapping, "on_duplicate": "skip",
+        "overrides": [{"row": 3, "key": "company", "value": "Google LLC (edited)"}]});
+    let r = u.post(&format!("/api/imports/{job}/run"), opts).await;
+    assert_eq!(r.status, 202, "{:?}", r.body);
+    assert_eq!(wait(&u, &job).await["state"], "done");
+    let list = u.get("/api/records/people").await.body;
+    let rows = list["rows"].as_array().unwrap();
+    let find = |n: &str| {
+        rows.iter()
+            .find(|r| r["data"]["name"] == n)
+            .unwrap()
+            .clone()
+    };
+    let abby = find("Abby Rozenberg");
+    assert_eq!(abby["data"]["company"], "Microsoft Corporation");
+    assert_eq!(abby["data"]["job_title"], "Chief Executive Officer");
+    assert_eq!(abby["data"]["email"], "john@example.com");
+    let david = find("David Miller");
+    assert_eq!(david["data"]["company"], "Google LLC (edited)");
+    assert_eq!(david["data"]["email"], "david@google.com");
+}
+
+#[tokio::test]
+async fn xlsx_import_is_formatted_like_csv() {
+    let h = Harness::new().await;
+    let u = h.signup("imp7").await;
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    for (c, t) in ["Company", "Industry", "Website", "Email"]
+        .iter()
+        .enumerate()
+    {
+        ws.write_string(0, c as u16, *t).unwrap();
+    }
+    for (c, t) in [
+        "MICROSOFT CORPORATION",
+        "INFORMATION TECHNOLOGY; finance",
+        "WWW.Example.COM",
+        "Sales@Example.COM",
+    ]
+    .iter()
+    .enumerate()
+    {
+        ws.write_string(1, c as u16, *t).unwrap();
+    }
+    let bytes = wb.save_to_buffer().unwrap();
+    let (job, _) = do_import(&u, "companies", "c.xlsx", bytes, "skip").await;
+    assert_eq!(job["summary"]["created"], 1, "{job}");
+    let list = u.get("/api/records/companies").await.body;
+    let d = &list["rows"][0]["data"];
+    assert_eq!(d["company"], "Microsoft Corporation");
+    assert_eq!(d["industry"], "Information Technology; Finance");
+    assert_eq!(d["website"], "www.example.com");
+    assert_eq!(d["email"], "sales@example.com");
+}

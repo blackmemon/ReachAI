@@ -453,6 +453,12 @@ async fn route_authed(app: &App, rq: &Rq, ctx: &Ctx, s: &[&str]) -> Result<Resp,
         (&Method::POST, ["api", "imports", id, "check"]) => ok(to_val(
             &app.import_check(ctx, uuid(id)?, &rq.json()?).await?,
         )),
+        (&Method::POST, ["api", "imports", id, "preview"]) => {
+            let b: Value = rq.json()?;
+            let mapping: Vec<Option<String>> = serde_json::from_value(b["mapping"].clone())
+                .map_err(|_| AppError::BadRequest("Send {\"mapping\": [...]}".into()))?;
+            ok(app.import_preview(ctx, uuid(id)?, &mapping, 10).await?)
+        }
         (&Method::POST, ["api", "imports", id, "run"]) => Ok(json_resp(
             202,
             to_val(&app.import_run(ctx, uuid(id)?, rq.json()?).await?),

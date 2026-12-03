@@ -214,8 +214,8 @@ seed("r_data", "collection", [
     for c, s, r, n, cp, st_ in [("US SaaS companies", "Public web", 240, 14, "100%", "Completed"), ("EU logistics contacts", "Directory", 85, 3, "60%", "Active")]])
 
 seed("campaigns", "campaign", [
-    {"campaign": c, "audience": a, "sent": s, "replies": r, "status": st_}
-    for c, a, s, r, st_ in [("Q4 Outreach", "Hot leads", 120, 14, "Active"), ("Webinar invite", "Event attendees", 60, 7, "Completed"), ("Holiday check-in", "Logistics targets", 0, 0, "Draft")]])
+    {"campaign": c, "audience": a, "sent": s, "replies": r, "status": st_, "note": nt}
+    for c, a, s, r, st_, nt in [("Q4 Outreach", "Hot leads", 120, 14, "Active", "Started Nov 10"), ("Webinar invite", "Event attendees", 60, 7, "Completed", "Started Nov 3"), ("Holiday check-in", "Logistics targets", 0, 0, "Draft", "Not started")]])
 seed("schedule", "campaign", [
     {"campaign": "Q4 Outreach", "start_date": d(1), "time": "09:00", "time_zone": "UTC", "status": "Active"},
     {"campaign": "Holiday check-in", "start_date": d(12), "time": "10:30", "time_zone": "UTC", "status": "Draft"}])

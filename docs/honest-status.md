@@ -140,3 +140,25 @@ Escape while a dropdown menu is open also closes the drawer or dialog behind it 
 
 ### Not verified
 Mac (Cmd+C/V) and any browser other than Chrome; a real (not headless) Chrome permission prompt; Tab order in the Filter drawer, Add contacts dialog, sequence step form, domain checker and the Edit (not Add) drawers; Enter in the meeting drawer and template editor; Import dialog at 768 px; the speed on real hardware or with a GPU; the `-O3` effect on other machines.
+
+
+## Batch 3 pass: speed check, and a correction
+
+### Correction of the earlier tables
+The drawer and Import numbers of the two earlier sections (for example "drawer 8 ms, Import 13 ms") were wrong. The test script clicked while the old page was still scrolled down, so the click missed and the number was only the button press feedback. With the page scrolled to the top first (fixed in `scripts/perf.py`, which now also reports "settled", the time of the last repaint) the real cost of opening the Add person drawer or the Import dialog is about 65 to 85 ms on the previous build as well. The typing, scrolling and page-open numbers were not affected.
+
+### Measured now (headless Chrome, software renderer, 521 people, median of 5 runs, release bundle with wasm-opt)
+| Case | Previous build (c1821f8) | This build |
+|---|---|---|
+| Open People page (first repaint / settled) | 40 / 96 | 59 / 107 |
+| Type 6 characters in search | 30 | 33 |
+| Scroll the table, 10 wheel steps (first repaint) | 50 | 37 |
+| Open Add person drawer | 83 | 65 |
+| Open Import dialog | 70 | 69 |
+The page-open case varied from 30 to 59 ms between runs of the same build (the earlier run of this build gave 37), so +47% is noise, not a slowdown I could trace; every other case is equal or faster. The profile of the drawer showed no hot spot (time spread over software drawing).
+
+### Tested in a real browser this pass
+Escape with a dropdown open (first Escape closes only the menu, the second the drawer); the new table on People (sticky header, vertical and horizontal scrolling with header and name column in step, scrollbars visible, page does not scroll) at 1440 px, and at 390 px (columns reachable again); a record with very long name, company, job title and email (ellipsis, no overlap, Actions visible); import of a messy CSV through the API and the dialog (corrected values in boxes, "Was:" lines, multi-value boxes in the table); contract detail at 1440 px; all six batch pages at 1440 px dark and light, 390 px dark (Research, Campaigns, Schedule, Reports, Contracts), 768 px dark (screenshots taken, not opened).
+
+### Not verified
+Reference and app side by side were opened for All Campaigns and Contracts detail only (Schedule, Reports, Research, Competitors, Data Collections and the contract list were compared from my own screenshots and earlier notes, not opened next to the reference); 768 px screenshots of the batch pages were taken but not opened; Competitors and Data Collections tabs at any size; light mode of the contract detail; the table at 768 px; tables with filters from the new Research dropdowns beyond a visual look; Tab order, Enter and Escape on the Research and Contracts drawers (same code as the others, not clicked); tooltips for cut text (built, never hovered); the import preview with XLSX in the browser (XLSX is covered by a server test only); an import with more than 6 rows edited; Excel files with several sheets; the CLI import formatting (same server code, not run from the CLI). Settings at 390 px shows overlapping labels (found by accident, not part of this batch, not fixed).

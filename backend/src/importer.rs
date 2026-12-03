@@ -40,6 +40,17 @@ pub struct ImportOptions {
     pub mapping: Vec<Option<String>>,
     /// "skip" or "update" for rows that already exist
     pub on_duplicate: String,
+    /// Values the user corrected in the preview. They replace the automatically formatted value of
+    /// that cell (the file row number is the one shown in the summary: the first data row is 2).
+    #[serde(default)]
+    pub overrides: Vec<CellOverride>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CellOverride {
+    pub row: usize,
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Serialize, Default, Clone)]
@@ -254,6 +265,220 @@ fn check_mapping(res: &Resource, headers: usize, o: &ImportOptions) -> Res<()> {
     Ok(())
 }
 
+// ---------- automatic text formatting ----------
+
+/// Words kept in capitals (after the first letter rule): job titles, places, company forms.
+const ACRONYMS: &[&str] = &[
+    "IT", "USA", "UK", "UAE", "US", "EU", "AI", "HR", "PR", "QA", "UX", "UI", "SEO", "API", "CEO",
+    "CTO", "CFO", "COO", "CMO", "CIO", "CISO", "VP", "SVP", "EVP", "LLC", "LLP", "PLC", "II",
+    "III", "IV", "R&D", "B2B", "B2C", "SAP", "IBM", "KSA", "NYC", "LA", "DC",
+];
+/// Short words written in lower case inside a company, industry or job title (not as the first word).
+const SMALL_WORDS: &[&str] = &[
+    "a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to",
+];
+
+/// What kind of formatting a column gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Fmt {
+    /// People names: first letter of each word in capitals
+    Name,
+    /// Company, industry, job title, location: proper case with acronyms and small words
+    Proper {
+        small_words: bool,
+        state_codes: bool,
+    },
+    /// Email: lower case
+    Email,
+    /// Website and links: scheme and host in lower case, the path is kept
+    Url,
+    /// Everything else: only the spaces at both ends are removed
+    Trim,
+}
+
+fn fmt_of(key: &str) -> Fmt {
+    match key {
+        "name" => Fmt::Name,
+        "company" | "industry" | "job_title" => Fmt::Proper {
+            small_words: true,
+            state_codes: false,
+        },
+        "location" => Fmt::Proper {
+            small_words: false,
+            state_codes: true,
+        },
+        "email" => Fmt::Email,
+        "website" | "links" => Fmt::Url,
+        _ => Fmt::Trim,
+    }
+}
+
+/// Splits a cell into its separate values. Only `;`, `|` and line breaks separate values: a comma
+/// is part of a value ("New York, USA", "Acme, Inc.").
+pub fn split_values(raw: &str) -> Vec<String> {
+    raw.split([';', '|', '\n', '\r'])
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+fn proper_word(tok: &str, f: Fmt, first: bool) -> String {
+    let (small_words, state_codes) = match f {
+        Fmt::Proper {
+            small_words,
+            state_codes,
+        } => (small_words, state_codes),
+        _ => (false, false),
+    };
+    let core: String = tok
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '&')
+        .collect();
+    // words with a digit (3M, B2B, 2nd) are not changed
+    if core.chars().any(|c| c.is_ascii_digit()) {
+        return tok.to_string();
+    }
+    let up = core.to_uppercase();
+    let roman = matches!(up.as_str(), "II" | "III" | "IV");
+    let acro = ACRONYMS.contains(&up.as_str()) && (f != Fmt::Name || roman);
+    let state = state_codes
+        && core.chars().count() == 2
+        && tok
+            .chars()
+            .all(|c| c.is_alphabetic() || c == '.' || c == ',');
+    if acro || state {
+        return tok.to_uppercase();
+    }
+    if small_words && !first && SMALL_WORDS.contains(&core.to_lowercase().as_str()) {
+        return tok.to_lowercase();
+    }
+    let mut out = String::new();
+    let mut prev_alpha = false;
+    for ch in tok.chars() {
+        if ch.is_alphabetic() {
+            if prev_alpha {
+                out.extend(ch.to_lowercase());
+            } else {
+                out.extend(ch.to_uppercase());
+            }
+            prev_alpha = true;
+        } else {
+            out.push(ch);
+            // a letter after a hyphen, slash, bracket or apostrophe starts a new part (O'Brien, Smith-Jones)
+            prev_alpha = false;
+        }
+    }
+    out
+}
+
+fn proper_case(v: &str, f: Fmt) -> String {
+    v.split_whitespace()
+        .enumerate()
+        .map(|(i, t)| proper_word(t, f, i == 0))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn lower_host(v: &str) -> String {
+    let v = v.trim();
+    let (scheme, rest) = match v.find("://") {
+        Some(i) => (&v[..i + 3], &v[i + 3..]),
+        None => ("", v),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!(
+        "{}{}{}",
+        scheme.to_lowercase(),
+        rest[..end].to_lowercase(),
+        &rest[end..]
+    )
+}
+
+/// One value of a cell, formatted for the column `key`.
+pub fn format_value(key: &str, v: &str) -> String {
+    let v = v.trim();
+    if v.is_empty() {
+        return String::new();
+    }
+    match fmt_of(key) {
+        Fmt::Email => v.to_lowercase(),
+        Fmt::Url => lower_host(v),
+        Fmt::Trim => v.to_string(),
+        f => proper_case(v, f),
+    }
+}
+
+/// A whole cell: every separate value is formatted on its own, then the values are joined with "; ".
+/// Email, phone and other single-value columns are never split.
+pub fn format_cell(key: &str, raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    match fmt_of(key) {
+        Fmt::Email => format_value(key, raw),
+        Fmt::Trim
+            if key != "status"
+                && !key.ends_with("size")
+                && key != "phone_number"
+                && key != "people" =>
+        {
+            split_values(raw)
+                .iter()
+                .map(|x| format_value(key, x))
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
+        Fmt::Trim => raw.to_string(),
+        _ => split_values(raw)
+            .iter()
+            .map(|x| format_value(key, x))
+            .collect::<Vec<_>>()
+            .join("; "),
+    }
+}
+
+impl App {
+    /// First rows of the file with the original and the formatted value of every matched cell.
+    pub async fn import_preview(
+        &self,
+        ctx: &Ctx,
+        job: Uuid,
+        mapping: &[Option<String>],
+        limit: usize,
+    ) -> Res<Value> {
+        let (res, name, bytes) = self.load_import(ctx, job).await?;
+        let parsed = parse_file(&name, &bytes)?;
+        if mapping.len() != parsed.headers.len() {
+            return bad("The column matching does not fit the file.");
+        }
+        let rows: Vec<Value> = parsed
+            .rows
+            .iter()
+            .enumerate()
+            .take(limit)
+            .map(|(i, row)| {
+                let cells: Vec<Value> = mapping
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ci, k)| {
+                        let k = k.as_ref()?;
+                        let orig = row.get(ci).cloned().unwrap_or_default();
+                        Some(json!({
+                            "key": k,
+                            "label": res.col(k).map(|c| c.label).unwrap_or(k.as_str()),
+                            "original": orig,
+                            "formatted": format_cell(k, &orig),
+                        }))
+                    })
+                    .collect();
+                json!({"row": i + 2, "cells": cells})
+            })
+            .collect();
+        Ok(json!({"total": parsed.rows.len(), "rows": rows}))
+    }
+}
+
 // ---------- processing ----------
 
 struct Outcome {
@@ -399,9 +624,20 @@ impl App {
             let mut data = Data::new();
             for (ci, cell) in row.iter().enumerate() {
                 if let Some(Some(key)) = o.mapping.get(ci) {
+                    // text formatting happens before anything is checked or saved
+                    let cell = format_cell(key, cell);
                     if !cell.is_empty() {
-                        data.insert(key.clone(), Value::String(cell.clone()));
+                        data.insert(key.clone(), Value::String(cell));
                     }
+                }
+            }
+            // values corrected by the user in the preview win over the automatic formatting
+            for ov in o.overrides.iter().filter(|x| x.row == line) {
+                let v = ov.value.trim();
+                if v.is_empty() {
+                    data.remove(&ov.key);
+                } else {
+                    data.insert(ov.key.clone(), Value::String(v.to_string()));
                 }
             }
             let clean = match validate(res, &data) {
@@ -519,6 +755,57 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_formatting_follows_the_column_type() {
+        assert_eq!(format_cell("name", "  AbBy RoZEnberg "), "Abby Rozenberg");
+        assert_eq!(
+            format_cell("company", "MICROSOFT CORPORATION"),
+            "Microsoft Corporation"
+        );
+        assert_eq!(
+            format_cell("industry", "INFORMATION TECHNOLOGY"),
+            "Information Technology"
+        );
+        assert_eq!(
+            format_cell("job_title", "CHIEF EXECUTIVE OFFICER"),
+            "Chief Executive Officer"
+        );
+        assert_eq!(format_cell("job_title", "VP OF SALES"), "VP of Sales");
+        assert_eq!(format_cell("location", "NEW YORK, USA"), "New York, USA");
+        assert_eq!(format_cell("location", "austin, tx"), "Austin, TX");
+        assert_eq!(
+            format_cell("email", " John@Example.COM "),
+            "john@example.com"
+        );
+        assert_eq!(format_cell("website", "WWW.Example.COM"), "www.example.com");
+        assert_eq!(
+            format_cell("website", "HTTPS://WWW.Example.COM/Some/Path?Q=A"),
+            "https://www.example.com/Some/Path?Q=A"
+        );
+        assert_eq!(format_cell("name", "o'brien-JONES"), "O'Brien-Jones");
+        assert_eq!(format_cell("company", "3M"), "3M");
+        assert_eq!(
+            format_cell("phone_number", " +1 (555) 010-0000 "),
+            "+1 (555) 010-0000"
+        );
+        assert_eq!(format_cell("name", "   "), "");
+    }
+
+    #[test]
+    fn several_values_are_formatted_one_by_one_and_names_are_not_split() {
+        assert_eq!(
+            format_cell("industry", "IT; healthcare | FINANCE"),
+            "IT; Healthcare; Finance"
+        );
+        assert_eq!(
+            format_cell("company", "microsoft;GOOGLE;amazon"),
+            "Microsoft; Google; Amazon"
+        );
+        assert_eq!(format_cell("name", "abby rozenberg"), "Abby Rozenberg");
+        assert_eq!(format_cell("company", "Acme, Inc."), "Acme, Inc.");
+        assert_eq!(split_values("a; b |c\nd"), vec!["a", "b", "c", "d"]);
+    }
+
     #[test]
     fn csv_with_bom_semicolons_and_blank_lines() {
         let p = parse_file(
