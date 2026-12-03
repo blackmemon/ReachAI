@@ -69,6 +69,9 @@ def existing(res, key):
 
 
 def seed(res, key, items):
+    # lists are shown newest first, so these are created in reverse to show in the order written here
+    if res in ("contracts", "campaigns", "schedule", "reports"):
+        items = list(reversed(items))
     have = existing(res, key)
     ids = {}
     for it in items:
@@ -168,17 +171,17 @@ seed("meetings", "meeting", [
                           ("Contract walkthrough", "Lucas Meyer", 11, "16:00", "Scheduled"), ("QBR planning", "Mia Johansson", 18, "13:00", "Scheduled")]])
 
 contracts = seed("contracts", "contract", [
-    {"contract": c, "client": cl, "person": p, "type": ty, "status": s, "value": v, "start": d(a), "end": d(b)}
-    for c, cl, p, ty, s, v, a, b in [("Northwind Platform", "Northwind Labs", "Ava Thompson", "Fixed price", "Active", 24000, -30, 150),
-                                      ("Bluefin Pilot", "Bluefin Logistics", "Liam Carter", "Hourly", "Offer sent", 8000, 5, 60),
-                                      ("Summit Support", "Summit Health", "Noah Kim", "Fixed price", "Proposal", 15000, 14, 200),
-                                      ("Greenleaf Audit", "Greenleaf Foods", "Sofia Rossi", "Fixed price", "Completed", 6000, -90, -20)]])
-cid = contracts.get("Northwind Platform")
+    {"contract": c, "client": cl, "person": p, "type": ty, "status": st_, "value": v, "start": a, "end": b}
+    for c, cl, p, ty, st_, v, a, b in [("Northwind rollout", "Northwind Traders", "Olivia Martin", "Fixed price", "Active", 18000, "2026-11-20", "2027-02-28"),
+                                      ("Fernhill pilot", "Fernhill", "Isabella Nguyen", "Fixed price", "Offer sent", 4500, "2026-12-15", "2027-03-15"),
+                                      ("Brightlane support hours", "Brightlane", "Jackson Lee", "Hourly", "Active", 990, "2026-11-16", "2027-01-31"),
+                                      ("Brightlane team plan", "Brightlane", "Emma Clarke", "Fixed price", "Closed", 9800, "2026-09-01", "2026-11-28")]])
+cid = contracts.get("Northwind rollout")
 if cid:
     st, ms = call("GET", f"/api/contracts/{cid}/milestones", None, T)
     if not (rows_of(ms) if not isinstance(ms, list) else ms):
-        call("POST", f"/api/contracts/{cid}/milestones", {"title": "Design sign-off", "amount_cents": 1200000, "due": d(10)}, T)
-        call("POST", f"/api/contracts/{cid}/milestones", {"title": "Launch", "amount_cents": 1200000, "due": d(60)}, T)
+        for title, cents, due in [("Setup and training", 600000, "2026-12-05"), ("Pilot campaign", 700000, "2026-12-20"), ("Full rollout", 500000, "2027-02-15")]:
+            call("POST", f"/api/contracts/{cid}/milestones", {"title": title, "amount_cents": cents, "due": due}, T)
 
 seed("followups", "contact", [
     {"contact": c, "company": co, "sequence": sq, "current_step": cs, "status": s, "next_action": d(n), "engagement": en, "replied": r, "last_activity": d(-l)}
@@ -214,12 +217,18 @@ seed("r_data", "collection", [
     for c, s, r, n, cp, st_ in [("US SaaS companies", "Public web", 240, 14, "100%", "Completed"), ("EU logistics contacts", "Directory", 85, 3, "60%", "Active")]])
 
 seed("campaigns", "campaign", [
-    {"campaign": c, "audience": a, "sent": s, "replies": r, "status": st_, "note": nt}
-    for c, a, s, r, st_, nt in [("Q4 Outreach", "Hot leads", 120, 14, "Active", "Started Nov 10"), ("Webinar invite", "Event attendees", 60, 7, "Completed", "Started Nov 3"), ("Holiday check-in", "Logistics targets", 0, 0, "Draft", "Not started")]])
+    {"campaign": c, "audience": a, "sent": sn, "replies": r, "status": st_, "note": nt}
+    for c, a, sn, r, st_, nt in [("Q4 Outreach", "Decision Makers", 3120, 262, "Active", "Started Nov 10"), ("Retail Push", "Retail Leads", 1840, 112, "Active", "Started Nov 17"),
+                                  ("Logistics Push", "Cold Leads", 960, 70, "Active", "Started Nov 20"), ("Event Follow-up", "Event Attendees", 384, 43, "Completed", "Started Nov 3"),
+                                  ("Win-back", "Past Customers", 0, 0, "Draft", "Not started")]])
 seed("schedule", "campaign", [
-    {"campaign": "Q4 Outreach", "start_date": d(1), "time": "09:00", "time_zone": "UTC", "status": "Active"},
-    {"campaign": "Holiday check-in", "start_date": d(12), "time": "10:30", "time_zone": "UTC", "status": "Draft"}])
+    {"campaign": c, "start_date": d_, "time": t_, "time_zone": "Device time zone", "status": st_, "note": nt}
+    for c, d_, t_, st_, nt in [("Q4 Outreach", "2026-11-10", "09:00", "Active", "Daily send"), ("Retail Push", "2026-11-17", "10:00", "Active", "Daily send"),
+                               ("Logistics Push", "2026-11-20", "11:00", "Active", "Daily send"), ("Win-back", "2026-12-10", "09:30", "Draft", "One time"),
+                               ("Event Follow-up", "2026-11-03", "09:00", "Completed", "One time")]])
 seed("reports", "report", [
-    {"report": "Weekly pipeline", "type": "Pipeline", "period": "Last 7 days", "created": d(-1), "status": "Completed"},
-    {"report": "Reply rates", "type": "Email", "period": "Last 30 days", "created": d(-5), "status": "Completed"}])
+    {"report": r, "type": ty, "period": pe, "created": cr, "status": st_, "note": ty}
+    for r, ty, pe, cr, st_ in [("Weekly summary", "Overview", "Nov 24 - Nov 30", "2026-12-01", "Completed"), ("Campaign results", "Campaigns", "November", "2026-12-01", "Completed"),
+                               ("Meetings booked", "Sales", "November", "2026-12-01", "Completed"), ("Contract pipeline", "Sales", "Q4 2026", "2026-11-28", "Completed"),
+                               ("Domain health", "Outreach", "November", "2026-11-28", "Draft")]])
 print("done. demo login is listed in docs/design-map.md")

@@ -567,7 +567,8 @@ pub enum BK {
 pub fn status_kind(v: &str) -> BK {
     match v.to_lowercase().as_str() {
         "active" | "connected" | "done" | "paid" | "won" | "completed" | "sent" | "scheduled"
-        | "replied" | "success" | "verified" | "pass" | "good" | "approved" | "signed" => BK::Ok,
+        | "replied" | "ready" | "running" | "success" | "verified" | "pass" | "good"
+        | "approved" | "signed" => BK::Ok,
         "pending" | "open" | "in progress" | "draft" | "paused" | "waiting" | "queued"
         | "partial" | "fair" | "warm" | "monitoring" | "weak" | "awaiting payment"
         | "offer sent" => BK::Warn,

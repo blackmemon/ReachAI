@@ -281,6 +281,8 @@ enum Msg {
     EscKey,
     /// A dropdown menu opened (true) or closed (false).
     Menu(bool),
+    /// Contract detail: set the status to Completed and save.
+    CompleteContract,
     ImPreview(Result<Value, String>),
     /// preview row, cell, value (box) and the new text
     PvEdit(usize, usize, usize, String),
@@ -582,7 +584,14 @@ fn go(s: &mut State, page: String) -> Task<Msg> {
     s.cal_off = 0;
     let banner = if matches!(
         page.as_str(),
-        "emails" | "templates" | "sequences" | "calls" | "conversations" | "followups" | "meetings"
+        "emails"
+            | "templates"
+            | "sequences"
+            | "calls"
+            | "conversations"
+            | "followups"
+            | "meetings"
+            | "contracts"
     ) {
         call(s, "GET", "/api/integrations".into(), None, Msg::IntBanner)
     } else {
@@ -633,6 +642,8 @@ fn kpi_loads(s: &State, page: &str) -> Task<Msg> {
         "research" => &[
             ("r_ai", "status", "Active"),
             ("r_comp", "threat_level", "High"),
+            ("r_data", "status", "Active"),
+            ("r_data", "status", "Completed"),
         ],
         _ => &[],
     };
@@ -1226,6 +1237,14 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
             }
         }
         Msg::Menu(b) => s.menu_open = b,
+        Msg::CompleteContract => {
+            if let Some(r) = &mut s.record {
+                if r.res == "contracts" {
+                    r.fields.insert("status".into(), "Completed".into());
+                    return update(s, Msg::Save);
+                }
+            }
+        }
         Msg::TblScroll(x, y, src) => {
             let nx = x.unwrap_or(s.tbl_x);
             let ny = y.unwrap_or(s.tbl_y);
@@ -3101,6 +3120,23 @@ fn cell<'a>(
     } else {
         v
     };
+    let v = if c.kind == ColKind::Time && o.ampm {
+        // 09:30 -> 9:30 AM
+        match v
+            .split_once(':')
+            .and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m)))
+        {
+            Some((h, m)) => format!(
+                "{}:{} {}",
+                if h % 12 == 0 { 12 } else { h % 12 },
+                m,
+                if h < 12 { "AM" } else { "PM" }
+            ),
+            None => v,
+        }
+    } else {
+        v
+    };
     let v = if c.kind == ColKind::Date && !o.raw_dates {
         fmt_date(&v, o.short_dates)
     } else {
@@ -3150,7 +3186,18 @@ fn cell<'a>(
     if c.key == "status"
         || (c.kind == ColKind::Select && ["priority", "outcome", "state"].contains(&c.key))
     {
-        return ui::badge(v.clone(), ui::status_kind(&v));
+        let shown = o
+            .status_map
+            .iter()
+            .find(|(k, _)| *k == v)
+            .map(|(_, l)| l.to_string())
+            .unwrap_or_else(|| v.clone());
+        let kind = if shown == "Scheduled" && !o.status_map.is_empty() {
+            ui::BK::Warn
+        } else {
+            ui::status_kind(&shown)
+        };
+        return ui::badge(shown, kind);
     }
     tip(ui::t(v, 14.0)
         .color(p.fg)
@@ -3224,6 +3271,16 @@ pub struct TblOpts {
     pub raw_dates: bool,
     /// text shown under the header row when there are no records
     pub empty_text: Option<String>,
+    /// switch in the card header: (label, page message, selected)
+    pub seg: Vec<(String, String, bool)>,
+    /// dropdown filters beside the search box: (column key, label for "all")
+    pub filters: Vec<(&'static str, &'static str)>,
+    /// placeholder of the search box
+    pub search_hint: Option<String>,
+    /// times as 9:00 AM
+    pub ampm: bool,
+    /// how a stored status is shown: (stored, shown)
+    pub status_map: Vec<(&'static str, &'static str)>,
 }
 
 /// 1840 -> "1,840"
@@ -3366,6 +3423,13 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     .width(Length::Fill),]
     .spacing(8)
     .align_y(iced::Alignment::Center);
+    if !o.seg.is_empty() {
+        let mut sg = row![].spacing(2);
+        for (l, m, on) in &o.seg {
+            sg = sg.push(tab_btn(l, *on, Msg::Go(m.clone())));
+        }
+        top = top.push(container(sg).padding(3).style(ui::fill(|p| p.mutc, 10.0)));
+    }
     if res.import && can(s, perm, "create") {
         top = top.push(ui::btn(p, ui::K::Out, "Import", None, true).on_press(Msg::OpenImport));
     }
@@ -3392,7 +3456,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         container(
             row![
                 ui::icon("search", 16.0, p.mfg),
-                ui::input("Search", &s.tbl.search)
+                ui::input(o.search_hint.as_deref().unwrap_or("Search"), &s.tbl.search)
                     .on_input(Msg::Search)
                     .on_submit(Msg::RunSearch)
                     .style(|th, st| {
@@ -3408,10 +3472,17 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         .padding([0, 10])
         .width(if phone() {
             Length::Fill
-        } else {
+        } else if o.filters.is_empty() {
             Length::Fixed(360.0)
+        } else {
+            Length::Fixed(340.0)
         })
         .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0)),
+        if o.filters.is_empty() || phone() {
+            Element::from(Space::new())
+        } else {
+            pages::filter_row(s, p, &o.filters)
+        },
         Space::new().width(if phone() {
             Length::Shrink
         } else {
@@ -3592,7 +3663,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         } else {
             name.clone()
         };
-        let (disp, _) = ellipsize(
+        let (disp, name_cut) = ellipsize(
             &shown,
             14.0,
             (name_w - 24.0 - if show_av { 40.0 } else { 0.0 }).max(40.0),
@@ -3633,6 +3704,19 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
         .padding(0)
         .on_press(Msg::Open(r.id.clone()))
         .into();
+        // the full name is a tooltip when it was cut
+        let name_btn: El = if name_cut {
+            iced::widget::tooltip(
+                name_btn,
+                container(ui::t(shown.clone(), 12.0).color(p.fg))
+                    .padding([4, 8])
+                    .style(ui::card_s),
+                iced::widget::tooltip::Position::Top,
+            )
+            .into()
+        } else {
+            name_btn
+        };
         let text_col: El = if let Some(k) = o.sub_key {
             let sub = r.data.get(k).map(sv).unwrap_or_default();
             column![
@@ -3780,7 +3864,7 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
             .width(side_w)
             .height(Length::Fixed(body_h))
     ];
-    let table = column![table_head, body_row];
+    let table = column![table_head, body_row, Space::new().height(22)];
 
     let mut foot_l = format!(
         "Showing {} {} · page {} of {}",
@@ -4704,6 +4788,8 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
 fn view_settings(s: &State) -> El<'_> {
     let p = ui::pal_of(s.dark);
     let mut tabs = column![].spacing(2);
+    // on a phone the tab list is one row above the form instead of a column beside it
+    let mut tabs_h = row![].spacing(4);
     for (k, l) in SETTINGS_TABS {
         let allowed = match *k {
             "ai" | "usage" => can(s, "assistant", "view"),
@@ -4714,6 +4800,13 @@ fn view_settings(s: &State) -> El<'_> {
             tabs = tabs.push(
                 button(container(ui::tm(l.to_string(), 12.0)).center_y(Length::Fill))
                     .width(Length::Fill)
+                    .height(32)
+                    .padding([0, 10])
+                    .style(ui::tab_style(s.set.tab == *k))
+                    .on_press(Msg::Tab(k.to_string())),
+            );
+            tabs_h = tabs_h.push(
+                button(container(ui::tm(l.to_string(), 12.0)).center_y(Length::Fill))
                     .height(32)
                     .padding([0, 10])
                     .style(ui::tab_style(s.set.tab == *k))
@@ -4961,20 +5054,27 @@ fn view_settings(s: &State) -> El<'_> {
         .find(|(k, _)| *k == s.set.tab)
         .map(|(_, l)| *l)
         .unwrap_or("");
-    row![container(tabs).width(200), {
-        let inner: El = if pages::own_cards(&s.set.tab) {
-            container(c).width(Length::Fill).into()
-        } else {
-            container(column![ui::tb(title, 16.0).color(p.fg), ui::hline(|p| p.bd), c].spacing(14))
-                .padding(20)
-                .width(Length::Fill)
-                .style(ui::card_s)
-                .into()
-        };
-        inner
-    }]
-    .spacing(12)
-    .into()
+    let inner: El = if pages::own_cards(&s.set.tab) {
+        container(c).width(Length::Fill).into()
+    } else {
+        container(column![ui::tb(title, 16.0).color(p.fg), ui::hline(|p| p.bd), c].spacing(14))
+            .padding(if phone() { 14 } else { 20 })
+            .width(Length::Fill)
+            .style(ui::card_s)
+            .into()
+    };
+    if phone() {
+        column![
+            scrollable(tabs_h).direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0)
+            )),
+            inner
+        ]
+        .spacing(12)
+        .into()
+    } else {
+        row![container(tabs).width(200), inner].spacing(12).into()
+    }
 }
 
 fn form_fields<'a>(
@@ -4984,9 +5084,9 @@ fn form_fields<'a>(
 ) -> El<'a> {
     let p = ui::pal_of(s.dark);
     let editable = can(s, "settings", "manage") || matches!(s.set.tab.as_str(), "profile" | "grid");
-    let mut c = column![].spacing(16);
-    for pair in fields.chunks(2) {
-        let mut r = row![].spacing(16);
+    let mut c = column![].spacing(16).width(Length::Fill);
+    for pair in fields.chunks(if phone() { 1 } else { 2 }) {
+        let mut r = row![].spacing(16).width(Length::Fill);
         for (k, l) in pair {
             let kk = k.to_string();
             let t = ui::input(l, s.set.values.get(*k).map(|x| x.as_str()).unwrap_or(""));

@@ -162,3 +162,15 @@ Escape with a dropdown open (first Escape closes only the menu, the second the d
 
 ### Not verified
 Reference and app side by side were opened for All Campaigns and Contracts detail only (Schedule, Reports, Research, Competitors, Data Collections and the contract list were compared from my own screenshots and earlier notes, not opened next to the reference); 768 px screenshots of the batch pages were taken but not opened; Competitors and Data Collections tabs at any size; light mode of the contract detail; the table at 768 px; tables with filters from the new Research dropdowns beyond a visual look; Tab order, Enter and Escape on the Research and Contracts drawers (same code as the others, not clicked); tooltips for cut text (built, never hovered); the import preview with XLSX in the browser (XLSX is covered by a server test only); an import with more than 6 rows edited; Excel files with several sheets; the CLI import formatting (same server code, not run from the CLI). Settings at 390 px shows overlapping labels (found by accident, not part of this batch, not fixed).
+
+## Batch 3 catch-up: speed of opening the People page (measured 2026-12-03)
+
+Case: click People in the sidebar, 1440x900, 530 people in the database, fresh browser each run, 15 runs, release server and release bundle (LTO, wasm-opt), `scripts/perf_open.py`.
+
+| Bundle | First repaint after click (median, range) | Last repaint (median, range) |
+|---|---|---|
+| This build, run 1 | 51 ms, 38 to 63 ms | 128 ms, 112 to 141 ms |
+| This build, run 2 | 47 ms, 33 to 85 ms | 124 ms, 103 to 156 ms |
+| Previous commit (c1821f8) | 46 ms, 36 to 75 ms | 151 ms, 141 to 180 ms |
+
+Result: not slower. The first repaint is the same within noise (46 vs 47 to 51 ms); the last repaint is faster (about 125 ms vs 151 ms). The earlier "47% slower" reading came from a harness that timed a button press instead of the page open. Nothing was changed for speed.

@@ -331,6 +331,14 @@ pub fn page(s: &State) -> Option<El<'_>> {
                 avatars: Some(true),
                 square: true,
                 sub_key: Some("note"),
+                // dates as "Nov 10", times as "9:00 AM", and the artifact's words for the status
+                short_dates: s.page != "campaigns",
+                ampm: s.page == "schedule",
+                status_map: match s.page.as_str() {
+                    "schedule" => vec![("Active", "Running"), ("Draft", "Scheduled")],
+                    "reports" => vec![("Completed", "Ready")],
+                    _ => vec![],
+                },
                 ..Default::default()
             },
         ),
@@ -2121,7 +2129,31 @@ fn contracts(s: &State, p: ui::P) -> El<'_> {
             ..Default::default()
         },
     );
-    column![kp, t].spacing(16).into()
+    // Total contract value: the sum of the values on this page when the whole list fits on it.
+    let rows = rows_of_tbl(s);
+    let fits = total(s) as usize <= rows.len();
+    let sum: f64 = rows
+        .iter()
+        .filter_map(|r| fv(r, "value").replace(',', "").parse::<f64>().ok())
+        .sum();
+    let kp2 = if fits {
+        Some(kpi_row(
+            p,
+            vec![(
+                "Total contract value",
+                format!("${}", commas(&format!("{sum:.0}"))),
+            )],
+            7,
+            86.0,
+        ))
+    } else {
+        None
+    };
+    let mut c = column![kp].spacing(12);
+    if let Some(k) = kp2 {
+        c = c.push(k);
+    }
+    c.push(t).into()
 }
 
 fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
@@ -2153,19 +2185,19 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
         let past = i < at;
         container(
             row![
-                container(ui::tm((i + 1).to_string(), 11.0).color(p.fg))
-                    .center(20)
-                    .style(ui::fill(|p| p.mutc, 10.0)),
+                container(ui::tm((i + 1).to_string(), 10.0).color(p.fg))
+                    .center(18)
+                    .style(ui::fill(|p| p.mutc, 9.0)),
                 if cur {
-                    ui::tb(steps[i].to_string(), 13.0).color(p.fg)
+                    ui::tb(steps[i].to_string(), 12.0).color(p.fg)
                 } else {
-                    ui::tm(steps[i].to_string(), 13.0).color(if past { p.fg } else { p.mfg })
+                    ui::tm(steps[i].to_string(), 12.0).color(if past { p.fg } else { p.mfg })
                 }
             ]
             .spacing(8)
             .align_y(Center),
         )
-        .padding([6, 12])
+        .padding([5, 10])
         .style(ui::outline(
             |p| p.card,
             move |p| if cur { p.pri_ink } else { p.bd },
@@ -2200,9 +2232,13 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     .spacing(12)
     .align_y(Center);
     if can(s, "contracts", "edit") {
-        top = top.push(
-            ui::btn(p, ui::K::Out, "Edit", Some("edit"), true).on_press(Msg::EditDrawer(true)),
-        );
+        if st == "Active" {
+            top = top.push(
+                ui::btn(p, ui::K::Pri, "Complete contract", None, true)
+                    .on_press(Msg::CompleteContract),
+            );
+        }
+        top = top.push(ui::btn(p, ui::K::Out, "Edit", None, true).on_press(Msg::EditDrawer(true)));
     }
     let names = [
         "Overview",
@@ -2222,7 +2258,7 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     let body: El = match s.ptab {
         1 => milestones_view(s, p),
         3 => {
-            // Payments: the stored contract value against the milestones (paid and not yet paid).
+            // Payments: the contract value against the milestones (paid and not yet paid).
             let (mut paid, mut open) = (0i64, 0i64);
             for m in &s.extra.miles {
                 let c = m["amount_cents"].as_i64().unwrap_or(0);
@@ -2232,22 +2268,55 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
                     open += c;
                 }
             }
-            let cents = |c: i64| format!("${}", commas(&format!("{}", c / 100)));
-            column![
-                row![
-                    kv(p, "Total amount", money(&f("value"))),
-                    kv(p, "Paid milestones", cents(paid)),
-                    kv(p, "Milestones not paid yet", cents(open)),
-                ]
-                .spacing(16),
-                ui::muted(
+            let mut c = column![].spacing(12);
+            if disconnected(s, "pay") {
+                c = c.push(note_box(
                     p,
-                    "Fees and withdrawals are not stored (Not built). Add milestones on the Milestones tab.",
-                    12.0
+                    "",
+                    "No payment provider is connected. Payment statuses are tracked here by hand. They are not confirmed payments.",
+                ));
+            }
+            c = c.push(card(column![
+                head(p, "Fees and balance", "", vec![]),
+                container(
+                    row![
+                        kv(p, "Gross contract amount", money(&f("value"))),
+                        kv(p, "Released payments", money_cents(paid)),
+                        kv(p, "Pending payments", money_cents(open)),
+                    ]
+                    .spacing(16)
+                )
+                .padding([0, 20]),
+                Space::new().height(16),
+            ]));
+            c = c.push(card(column![
+                head(
+                    p,
+                    "Withdrawals",
+                    "Fees, earnings and withdrawals are not stored (Not built).",
+                    vec![]
                 ),
+                grid(
+                    p,
+                    &[
+                        ("Method", 2),
+                        ("Amount", 2),
+                        ("Date", 2),
+                        ("Reference", 3),
+                        ("Status", 2)
+                    ],
+                    vec![]
+                ),
+                empty_note(p, "No withdrawals recorded."),
+            ]));
+            return column![
+                container(top),
+                card(container(bar).padding(16)),
+                tabs(s, &names),
+                c
             ]
             .spacing(12)
-            .into()
+            .into();
         }
         2 | 4 | 5 => {
             let what = [
@@ -2288,7 +2357,8 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
                 cell("Client", f("client"), Some("companies")),
                 cell("Associated person", f("person"), Some("people")),
                 cell("Contract type", f("type"), None),
-                cell("Status", st.clone(), None),
+                // (the reference has "Payment terms" here: not stored, so the place stays empty)
+                Space::new().width(Length::FillPortion(1)).into(),
                 cell("Total amount", money(&f("value")), None),
                 cell("Start date", f("start"), None),
                 cell("End date", f("end"), None),
@@ -2313,14 +2383,27 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
                 }
                 g = g.push(rw);
             }
+            if can(s, "contracts", "delete") {
+                g = g.push(if r.confirm_delete {
+                    ui::btn(p, ui::K::Des, "Yes, delete contract", None, true).on_press(Msg::Delete)
+                } else {
+                    ui::btn(p, ui::K::Out, "Delete contract", None, true).on_press(Msg::AskDelete)
+                });
+            }
             g.into()
         }
     };
+    // the Milestones tab brings its own cards
+    let body: El = if s.ptab == 1 {
+        body
+    } else {
+        card(container(body).padding(20)).into()
+    };
     column![
-        card(container(top).padding([14, 20])),
+        container(top),
         card(container(bar).padding(16)),
         tabs(s, &names),
-        card(container(body).padding(20)),
+        body
     ]
     .spacing(12)
     .into()
@@ -2520,7 +2603,7 @@ pub fn detail<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
 // ---------------------------------------------------------------- research
 
 /// One dropdown per column that filters the table by a value (All x, then the values on the page).
-fn filter_row<'a>(s: &'a State, p: ui::P, cols: &[(&'static str, &'static str)]) -> El<'a> {
+pub fn filter_row<'a>(s: &'a State, p: ui::P, cols: &[(&'static str, &'static str)]) -> El<'a> {
     let res = registry::resource(&s.tbl.res);
     let mut r = row![].spacing(8).align_y(Center);
     for (key, all) in cols {
@@ -2579,14 +2662,6 @@ fn research(s: &State, p: ui::P) -> El<'_> {
         "r_ai" | "r_ai_contacts" | "r_ai_lists" => {
             // Companies / Contacts / Lists switch (three stored lists of research results)
             let cur = s.tbl.res.as_str();
-            let mut seg = row![].spacing(2);
-            for (l, k) in [
-                ("Companies", "r_ai"),
-                ("Contacts", "r_ai_contacts"),
-                ("Lists", "r_ai_lists"),
-            ] {
-                seg = seg.push(tab_btn(l, cur == k, Msg::Go(format!("research-view:{k}"))));
-            }
             let rows = rows_of_tbl(s);
             let avg = {
                 let v: Vec<f64> = rows
@@ -2623,28 +2698,20 @@ fn research(s: &State, p: ui::P) -> El<'_> {
                 )
                 .padding(20),
             );
-            let filters: El = match cur {
-                "r_ai" => filter_row(
-                    s,
-                    p,
-                    &[
-                        ("industry", "All industries"),
-                        ("location", "All locations"),
-                        ("company_size", "All sizes"),
-                        ("status", "All statuses"),
-                    ],
-                ),
-                "r_ai_contacts" => filter_row(
-                    s,
-                    p,
-                    &[
-                        ("job_title", "All job titles"),
-                        ("company", "All companies"),
-                        ("location", "All locations"),
-                        ("status", "All statuses"),
-                    ],
-                ),
-                _ => filter_row(s, p, &[("type", "All types"), ("status", "All statuses")]),
+            let filters: Vec<(&'static str, &'static str)> = match cur {
+                "r_ai" => vec![
+                    ("industry", "All industries"),
+                    ("location", "All locations"),
+                    ("company_size", "All sizes"),
+                    ("status", "All statuses"),
+                ],
+                "r_ai_contacts" => vec![
+                    ("job_title", "All job titles"),
+                    ("company", "All companies"),
+                    ("location", "All locations"),
+                    ("status", "All statuses"),
+                ],
+                _ => vec![("type", "All types"), ("status", "All statuses")],
             };
             let (title, add) = match cur {
                 "r_ai" => ("Companies", "Add company"),
@@ -2654,12 +2721,20 @@ fn research(s: &State, p: ui::P) -> El<'_> {
             column![
                 assistant,
                 kp,
-                container(seg).padding(3).style(ui::fill(|p| p.mutc, 10.0)),
-                filters,
                 table_card(
                     s,
                     &TblOpts {
                         title: Some(title.into()),
+                        seg: [
+                            ("Companies", "r_ai"),
+                            ("Contacts", "r_ai_contacts"),
+                            ("Lists", "r_ai_lists")
+                        ]
+                        .iter()
+                        .map(|(l, k)| (l.to_string(), format!("research-view:{k}"), cur == *k))
+                        .collect(),
+                        filters,
+                        search_hint: Some("Search by name, keyword or website".into()),
                         add_label: Some(add.into()),
                         square: cur == "r_ai",
                         avatars: Some(cur != "r_ai_lists"),
@@ -2670,7 +2745,8 @@ fn research(s: &State, p: ui::P) -> El<'_> {
             .spacing(12)
             .into()
         }
-        "r_comp" => {
+        "r_comp" | "r_comp_lists" => {
+            let cur = s.tbl.res.as_str();
             let kp = kpis(
                 p,
                 vec![
@@ -2680,49 +2756,111 @@ fn research(s: &State, p: ui::P) -> El<'_> {
                         kc(s, "r_comp", "threat_level", "High").to_string(),
                         "alert",
                     ),
+                    ("Research lists", count_of(s, "r_comp_lists"), "list"),
                 ],
             );
-            column![
-                kp,
-                filter_row(
-                    s,
-                    p,
-                    &[
-                        ("industry", "All industries"),
-                        ("location", "All locations"),
-                        ("company_size", "All sizes"),
-                        ("threat_level", "All threat levels")
+            let assistant = card(
+                container(
+                    column![
+                        ui::tb("Competitor research assistant", 14.0).color(p.fg),
+                        ui::muted(p, "Describe the competitors you want to research. ReachAI collects the results into the tables below.", 12.0),
+                        note_box(p, "", "Searching the web for competitors needs an AI provider with web search, which is not built. Add competitors by hand with the button below."),
                     ]
-                ),
+                    .spacing(8),
+                )
+                .padding(20),
+            );
+            let (filters, title, add): (Vec<(&'static str, &'static str)>, &str, &str) =
+                if cur == "r_comp" {
+                    (
+                        vec![
+                            ("industry", "All industries"),
+                            ("location", "All locations"),
+                            ("company_size", "All sizes"),
+                            ("threat_level", "All threat levels"),
+                        ],
+                        "Competitors",
+                        "Add competitor",
+                    )
+                } else {
+                    (vec![("status", "All statuses")], "Lists", "Add list")
+                };
+            column![
+                assistant,
+                kp,
                 table_card(
                     s,
                     &TblOpts {
-                        title: Some("Competitors".into()),
-                        add_label: Some("Add competitor".into()),
-                        square: true,
+                        title: Some(title.into()),
+                        seg: [("Competitors", "r_comp"), ("Lists", "r_comp_lists")]
+                            .iter()
+                            .map(|(l, k)| (l.to_string(), format!("research-view:{k}"), cur == *k))
+                            .collect(),
+                        filters,
+                        search_hint: Some("Search by name, keyword or website".into()),
+                        add_label: Some(add.into()),
+                        square: cur == "r_comp",
                         avatars: Some(true),
                         ..Default::default()
                     }
                 )
             ]
-            .spacing(16)
+            .spacing(12)
             .into()
         }
         _ => {
-            let kp = kpis(p, vec![("Collections", count_of(s, "r_data"), "layers")]);
+            // records collected: the sum on this page when the whole list fits on it
+            let rows = rows_of_tbl(s);
+            let fits = total(s) as usize <= rows.len();
+            let collected: i64 = rows
+                .iter()
+                .filter_map(|r| fv(r, "records").parse::<i64>().ok())
+                .sum();
+            let kp = kpis(
+                p,
+                vec![
+                    ("Collections", count_of(s, "r_data"), "layers"),
+                    (
+                        "Running",
+                        kc(s, "r_data", "status", "Active").to_string(),
+                        "refresh",
+                    ),
+                    (
+                        "Completed",
+                        kc(s, "r_data", "status", "Completed").to_string(),
+                        "check",
+                    ),
+                    (
+                        "Records collected",
+                        if fits {
+                            commas(&collected.to_string())
+                        } else {
+                            "-".into()
+                        },
+                        "list",
+                    ),
+                ],
+            );
             column![
                 kp,
                 table_card(
                     s,
                     &TblOpts {
                         title: Some("Collections".into()),
-                        add_label: Some("New collection".into()),
-                        avatars: Some(false),
+                        sub: Some(format!("{} collections", total(s))),
+                        add_label: Some("Add collection".into()),
+                        avatars: Some(true),
+                        square: true,
+                        plain_name: true,
+                        bold_name: true,
+                        no_select: true,
+                        filters: vec![("status", "All statuses")],
+                        search_hint: Some("Search collections".into()),
                         ..Default::default()
                     }
                 )
             ]
-            .spacing(16)
+            .spacing(12)
             .into()
         }
     };
@@ -3170,100 +3308,135 @@ fn enrolled_tab<'a>(s: &'a State, p: ui::P) -> El<'a> {
     c.into()
 }
 
+fn money_cents(c: i64) -> String {
+    if c % 100 == 0 {
+        format!("${}", commas(&(c / 100).to_string()))
+    } else {
+        format!("${}.{:02}", commas(&(c / 100).to_string()), c % 100)
+    }
+}
+
 fn milestones_view<'a>(s: &'a State, p: ui::P) -> El<'a> {
     let x = &s.extra;
     let can_edit = can(s, "contracts", "edit");
-    let mut c = column![
-        ui::tb("Milestones and payments", 16.0).color(p.fg),
-        ui::muted(
-            p,
-            "A payment page is created by the connected payment provider.",
+    let state_of = |m: &Value| sv(&m["state"]);
+    let total: i64 = x
+        .miles
+        .iter()
+        .map(|m| m["amount_cents"].as_i64().unwrap_or(0))
+        .sum();
+    let released: i64 = x
+        .miles
+        .iter()
+        .filter(|m| state_of(m) == "paid")
+        .map(|m| m["amount_cents"].as_i64().unwrap_or(0))
+        .sum();
+    let sum_line: El = row![
+        ui::tm(format!("Total: {}", money_cents(total)), 12.0).color(p.fg),
+        ui::tm(format!("Paid: {}", money_cents(released)), 12.0).color(p.fg),
+        ui::tm(
+            format!("Not paid yet: {}", money_cents(total - released)),
             12.0
-        ),
+        )
+        .color(p.fg),
     ]
-    .spacing(4);
-    if x.miles.is_empty() {
-        c = c
-            .push(Space::new().height(8))
-            .push(ui::muted(p, "No milestones yet.", 14.0));
-    }
-    for m in &x.miles {
-        let id = sv(&m["id"]);
-        let state = sv(&m["state"]);
-        let label = state.replace('_', " ");
-        let amount = m["amount_cents"].as_i64().unwrap_or(0) as f64 / 100.0;
-        let due = sv(&m["due"]);
-        let mut r = row![
-            column![
-                ui::tm(sv(&m["title"]), 14.0).color(p.fg),
-                ui::muted(
-                    p,
-                    if due.is_empty() {
-                        "No due date".to_string()
-                    } else {
-                        format!("Due {due}")
-                    },
-                    12.0
-                )
+    .spacing(24)
+    .into();
+    let rows: Vec<Vec<El>> = x
+        .miles
+        .iter()
+        .map(|m| {
+            let id = sv(&m["id"]);
+            let state = state_of(m);
+            let label = state.replace('_', " ");
+            let due = sv(&m["due"]);
+            let mut acts = row![].spacing(6).align_y(Center);
+            if can_edit && state != "paid" {
+                acts = acts
+                    .push(
+                        ui::btn(p, ui::K::Out, "Payment page", None, true)
+                            .on_press(Msg::MAct("link".into(), id.clone())),
+                    )
+                    .push(
+                        ui::btn(p, ui::K::Out, "Check payment", None, true)
+                            .on_press(Msg::MAct("refresh".into(), id.clone())),
+                    )
+                    .push(
+                        ui::icon_btn(p, "trash", 32.0)
+                            .on_press(Msg::MAct("delete".into(), id.clone())),
+                    );
+            }
+            vec![
+                ui::t(sv(&m["title"]), 14.0).color(p.fg).into(),
+                ui::t(money_cents(m["amount_cents"].as_i64().unwrap_or(0)), 14.0)
+                    .color(p.fg)
+                    .into(),
+                ui::t(if due.is_empty() { "-".to_string() } else { due }, 14.0)
+                    .color(p.fg)
+                    .into(),
+                ui::badge(label.clone(), ui::status_kind(&label)),
+                acts.into(),
             ]
-            .spacing(2)
-            .width(Length::Fill),
-            ui::tm(format!("{amount:.2}"), 14.0).color(p.fg),
-            ui::badge(label.clone(), ui::status_kind(&label)),
-        ]
-        .spacing(12)
-        .align_y(Center);
-        if can_edit && state != "paid" {
-            r = r
-                .push(
-                    ui::btn(p, ui::K::Out, "Payment page", None, true)
-                        .on_press(Msg::MAct("link".into(), id.clone())),
-                )
-                .push(
-                    ui::btn(p, ui::K::Out, "Check payment", None, true)
-                        .on_press(Msg::MAct("refresh".into(), id.clone())),
-                )
-                .push(
-                    ui::icon_btn(p, "trash", 32.0).on_press(Msg::MAct("delete".into(), id.clone())),
-                );
-        }
-        c = c
-            .push(ui::hline(|p| p.bd))
-            .push(container(r).padding([12, 0]));
+        })
+        .collect();
+    let mut card_body = column![
+        head(
+            p,
+            "Milestones",
+            "Add the steps of the work. A payment page is created by the connected payment provider.",
+            vec![]
+        ),
+        container(sum_line).padding([0, 20]),
+        Space::new().height(12),
+        grid(p, &[("Milestone", 4), ("Price", 2), ("Due", 2), ("Status", 2), ("Actions", 5)], rows),
+    ];
+    if x.miles.is_empty() {
+        card_body = card_body.push(empty_note(p, "No milestones yet."));
     }
     if can_edit {
-        c = c.push(Space::new().height(12)).push(
-            row![
-                field(
-                    p,
-                    "Title",
-                    Length::FillPortion(3),
-                    ui::input("Title", &x.m_title).on_input(Msg::MTitle).into()
-                ),
-                field(
-                    p,
-                    "Amount",
-                    Length::FillPortion(1),
-                    ui::input("Amount", &x.m_amount)
-                        .on_input(Msg::MAmount)
-                        .into()
-                ),
-                field(
-                    p,
-                    "Due (YYYY-MM-DD)",
-                    Length::FillPortion(2),
-                    ui::input("Due", &x.m_due).on_input(Msg::MDue).into()
-                ),
-                column![
-                    Space::new().height(22),
-                    ui::btn(p, ui::K::Pri, "Add milestone", Some("plus"), false)
-                        .on_press(Msg::MAdd)
-                ],
-            ]
-            .spacing(8),
+        card_body = card_body.push(
+            container(
+                row![
+                    field(
+                        p,
+                        "Title",
+                        Length::FillPortion(3),
+                        ui::input("Title", &x.m_title).on_input(Msg::MTitle).into()
+                    ),
+                    field(
+                        p,
+                        "Amount",
+                        Length::FillPortion(1),
+                        ui::input("Amount", &x.m_amount)
+                            .on_input(Msg::MAmount)
+                            .into()
+                    ),
+                    field(
+                        p,
+                        "Due (YYYY-MM-DD)",
+                        Length::FillPortion(2),
+                        ui::input("Due", &x.m_due).on_input(Msg::MDue).into()
+                    ),
+                    column![
+                        Space::new().height(22),
+                        ui::btn(p, ui::K::Pri, "Add milestone", Some("plus"), false)
+                            .on_press(Msg::MAdd)
+                    ],
+                ]
+                .spacing(8),
+            )
+            .padding(20),
         );
     }
-    c.into()
+    let mut c = column![].spacing(12);
+    if disconnected(s, "pay") {
+        c = c.push(note_box(
+            p,
+            "",
+            "No payment provider is connected. Payment statuses are tracked here by hand. They are not confirmed payments.",
+        ));
+    }
+    c.push(card(card_body)).into()
 }
 
 // ---------------------------------------------------------------- settings tabs
@@ -3302,6 +3475,27 @@ fn note_box<'a>(p: ui::P, lead: &str, rest: &str) -> El<'a> {
     .into()
 }
 
+/// On a phone a table-like block keeps a minimum width and scrolls sideways instead of overlapping its cells.
+fn wide<'a>(e: El<'a>, min: f32) -> El<'a> {
+    if phone() {
+        scrollable(
+            container(e)
+                .width(Length::Fixed(min))
+                .padding(iced::Padding {
+                    bottom: 14.0,
+                    ..iced::Padding::ZERO
+                }),
+        )
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::default(),
+        ))
+        .style(ui::scroll_style)
+        .into()
+    } else {
+        e
+    }
+}
+
 /// Simple table: header row and body rows share the column weights.
 fn grid<'a>(p: ui::P, cols: &[(&str, u16)], rows: Vec<Vec<El<'a>>>) -> El<'a> {
     let mut c = column![th_row(
@@ -3321,7 +3515,7 @@ fn grid<'a>(p: ui::P, cols: &[(&str, u16)], rows: Vec<Vec<El<'a>>>) -> El<'a> {
             .push(ui::hline(|p| p.bd))
             .push(container(r).padding([14, 20]));
     }
-    c.into()
+    wide(c.into(), 640.0)
 }
 
 fn th_row<'a>(p: ui::P, cols: Vec<(&str, Length)>) -> El<'a> {
@@ -3402,7 +3596,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                     .push(container(line).padding([14, 20]))
                     .push(ui::hline(|p| p.bd));
             }
-            let mut out = column![card(c)].spacing(16);
+            let mut out = column![card(wide(c.into(), 640.0))].spacing(16);
             if manage {
                 let roles: Vec<String> = s.set.roles["roles"]
                     .as_array()
@@ -3455,7 +3649,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                     p,
                     "Add user",
                     "The person signs in with the invite code.",
-                    f.into(),
+                    wide(f.into(), 560.0),
                 ));
             }
             out.into()
@@ -3636,7 +3830,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                     )
                     .push(ui::hline(|p| p.bd));
             }
-            column![kp, card(c)].spacing(16).into()
+            column![kp, card(wide(c.into(), 640.0))].spacing(16).into()
         }
         "roles" => {
             let mut c = column![
@@ -3688,7 +3882,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                     )
                     .push(ui::hline(|p| p.bd));
             }
-            let mut out = column![card(c)].spacing(16);
+            let mut out = column![card(wide(c.into(), 640.0))].spacing(16);
             if manage {
                 out = out.push(set_card(
                     p,
@@ -3772,7 +3966,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                             ""
                         }
                     ),
-                    m.into(),
+                    wide(m.into(), 520.0),
                 ));
             }
             out.into()
