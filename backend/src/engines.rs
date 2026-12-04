@@ -1154,7 +1154,7 @@ impl App {
         if title.trim().is_empty() {
             return bad("Enter a milestone title.");
         }
-        if amount_cents <= 0 || amount_cents > 100_000_000_00 {
+        if amount_cents <= 0 || amount_cents > 10_000_000_000 {
             return bad("The amount must be more than zero.");
         }
         let due = match due.filter(|d| !d.is_empty()) {

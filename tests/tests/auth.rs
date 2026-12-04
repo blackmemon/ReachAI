@@ -307,3 +307,124 @@ async fn invited_user_inherits_role_and_deactivation_ends_sessions() {
         .unwrap();
     assert_eq!(r.status(), 401);
 }
+
+#[tokio::test]
+async fn resend_invite_replaces_the_code_and_respects_roles() {
+    let h = Harness::new().await;
+    let owner = h.signup("resend").await;
+    let roles = owner.get("/api/roles").await;
+    let viewer_role = roles.body["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Viewer")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let email = format!("pending.{stamp}@example.com");
+    let email = email.as_str();
+    let inv = owner
+        .post(
+            "/api/users",
+            json!({"name": "Pending Person", "email": email, "role_id": viewer_role}),
+        )
+        .await;
+    assert_eq!(inv.status, 201);
+    let old_code = inv.body["invite_code"].as_str().unwrap().to_string();
+    let users = owner.get("/api/users").await;
+    let me = users
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["email"] == email)
+        .unwrap()
+        .clone();
+    assert_eq!(me["invite"], "Invited");
+    let id = me["id"].as_str().unwrap();
+    let re = owner
+        .post(&format!("/api/users/{id}/resend-invite"), json!({}))
+        .await;
+    assert_eq!(re.status, 200);
+    let new_code = re.body["invite_code"].as_str().unwrap().to_string();
+    assert_ne!(old_code, new_code);
+    let accept = |code: String| {
+        let h = &h;
+        async move {
+            h.http
+                .post(format!("{}/api/auth/accept-invite", h.base))
+                .json(
+                    &json!({"email": email, "code": code, "password": "a long enough password 1"}),
+                )
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(
+        accept(old_code).await,
+        400,
+        "the old code must stop working"
+    );
+    assert_eq!(accept(new_code).await, 200);
+    // already accepted: nothing to resend; and a Viewer may not resend at all
+    assert_eq!(
+        owner
+            .post(&format!("/api/users/{id}/resend-invite"), json!({}))
+            .await
+            .status,
+        400
+    );
+    let viewer = owner.add_user(&h, "Viewer", "w").await;
+    assert_eq!(
+        viewer
+            .post(&format!("/api/users/{id}/resend-invite"), json!({}))
+            .await
+            .status,
+        403
+    );
+}
+
+#[tokio::test]
+async fn notification_data_grid_and_start_page_settings_are_saved_per_user() {
+    let h = Harness::new().await;
+    let owner = h.signup("prefs").await;
+    let viewer = owner.add_user(&h, "Viewer", "p").await;
+    let prefs = json!({"replies_app": false, "replies_email": true, "system_app": true});
+    assert_eq!(
+        owner
+            .send("PUT", "/api/settings/notif", Some(prefs.clone()))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(owner.get("/api/settings/notif").await.body, prefs);
+    // another person of the same company has their own, still empty
+    assert_eq!(viewer.get("/api/settings/notif").await.body, json!({}));
+    // start page (profile) and data grid are also per person and a Viewer may save their own
+    let start = json!({"name": "V", "startPage": "people"});
+    assert_eq!(
+        viewer
+            .send("PUT", "/api/settings/profile", Some(start.clone()))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(viewer.get("/api/settings/profile").await.body, start);
+    let grid = json!({"density": "Compact", "rowHeight": "48", "pageSize": "50", "cols_people": "company,-industry"});
+    assert_eq!(
+        viewer
+            .send("PUT", "/api/settings/grid", Some(grid.clone()))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(viewer.get("/api/settings/grid").await.body, grid);
+    assert_eq!(owner.get("/api/settings/grid").await.body, json!({}));
+}

@@ -1,6 +1,8 @@
 //! Test harness: a real server on a free port, a real PostgreSQL database and a mock provider API.
 //! Set REACHAI_TEST_DATABASE_URL (a non-superuser, so row level security applies).
 
+#![allow(clippy::type_complexity)] // the mock provider log is one tuple per request
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

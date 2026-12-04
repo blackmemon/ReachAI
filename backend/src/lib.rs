@@ -1,4 +1,7 @@
 //! Business rules. The gateway only translates HTTP into calls on `App`.
+// Database rows are read as plain tuples (one tuple per query) and a few engine functions take every field of a provider call; naming each of
+// them would add types that are used once.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub mod admin;
 pub mod app;
 pub mod auth;

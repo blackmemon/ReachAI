@@ -495,6 +495,13 @@ async fn route_authed(app: &App, rq: &Rq, ctx: &Ctx, s: &[&str]) -> Result<Resp,
                 json!({"invite_code": code, "note": "Give this code to the user. It is shown only once and works for 7 days."}),
             ))
         }
+        (&Method::POST, ["api", "users", id, "resend-invite"]) => {
+            let code = app.resend_invite(ctx, uuid(id)?).await?;
+            Ok(json_resp(
+                200,
+                json!({"invite_code": code, "note": "Give this code to the user. It is shown only once and works for 7 days."}),
+            ))
+        }
         (&Method::PATCH, ["api", "users", id]) => {
             let b: Value = rq.json()?;
             let role = match b.get("role_id").and_then(|v| v.as_str()) {

@@ -272,6 +272,43 @@ impl App {
         Ok(code)
     }
 
+    /// New invite code for a person who has not accepted yet (the old code stops working).
+    pub async fn resend_invite(&self, ctx: &Ctx, id: Uuid) -> Res<String> {
+        ctx.require("settings", "manage")?;
+        let code = random_token();
+        let mut tx = self.tx(ctx).await?;
+        let state: Option<(String, String)> =
+            sqlx::query_as("select invite_state, email from users where id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((state, email)) = state else {
+            return Err(AppError::NotFound("This user was not found.".into()));
+        };
+        if state != "Invited" {
+            return bad("This person has already accepted the invitation.");
+        }
+        sqlx::query(
+            "update auth_accounts set invite_hash = $1, invite_expires = $2 where user_id = $3",
+        )
+        .bind(sha256_hex(&code))
+        .bind(Utc::now() + Duration::days(7))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        self.audit(
+            &mut tx,
+            ctx,
+            "user.resend_invite",
+            "users",
+            &email,
+            json!({}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(code)
+    }
+
     pub async fn accept_invite(&self, email: &str, code: &str, password: &str) -> Res<Signed> {
         check_password_rules(password)?;
         let email = shared::norm_email(email);

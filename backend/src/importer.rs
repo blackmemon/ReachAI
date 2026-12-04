@@ -109,8 +109,9 @@ fn parse_csv(bytes: &[u8]) -> Res<Parsed> {
     let text = std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
         .map_err(|_| AppError::BadRequest("The CSV file must be saved as UTF-8.".into()))?;
     let first = text.lines().next().unwrap_or("");
-    let delim = [b',', b';', b'\t']
-        .into_iter()
+    let delim = b",;	"
+        .iter()
+        .copied()
         .max_by_key(|d| first.bytes().filter(|b| b == d).count())
         .unwrap_or(b',');
     let mut rd = csv::ReaderBuilder::new()
