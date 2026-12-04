@@ -6,7 +6,7 @@ use iced::widget::{
 };
 use iced::{
     border, font::Weight, Alignment, Background, Border, Color, Element, Font, Length, Shadow,
-    Theme, Vector,
+    Theme,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -592,7 +592,8 @@ pub fn badge_colors(p: P, k: BK) -> (Color, Color, Color) {
     }
 }
 pub fn badge<'a, M: 'a>(label: String, k: BK) -> Element<'a, M> {
-    container(tm(label, 12.0))
+    // a badge never wraps its text; a column that is too narrow clips it instead of squeezing it into two lines
+    container(tm(label, 12.0).wrapping(iced::widget::text::Wrapping::None))
         .padding([0.0, 8.0])
         .height(22)
         .center_y(22)
@@ -615,7 +616,7 @@ pub fn badge<'a, M: 'a>(label: String, k: BK) -> Element<'a, M> {
 pub fn initials(name: &str) -> String {
     let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
     let a = it.next();
-    let b = it.last();
+    let b = it.next_back();
     match (a, b) {
         (Some(a), Some(b)) => format!("{}{}", a, b).to_uppercase(),
         (Some(a), None) => a.to_uppercase().to_string(),
@@ -682,6 +683,25 @@ pub fn input_style(th: &Theme, st: text_input::Status) -> text_input::Style {
             radius: border::radius(8),
         },
         icon: p.mfg,
+        placeholder: p.mfg,
+        value: p.fg,
+        selection: alpha(p.pri, 0.35),
+    }
+}
+/// Multi-line text box: same look as the single-line input.
+pub fn editor_style(
+    th: &Theme,
+    st: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    let p = pal(th);
+    let focus = matches!(st, iced::widget::text_editor::Status::Focused { .. });
+    iced::widget::text_editor::Style {
+        background: Background::Color(mix(p.bg, p.card, 0.4)),
+        border: Border {
+            color: if focus { p.pri_ink } else { p.bd },
+            width: 1.0,
+            radius: border::radius(8),
+        },
         placeholder: p.mfg,
         value: p.fg,
         selection: alpha(p.pri, 0.35),
@@ -794,7 +814,7 @@ pub fn reset_menus() {
 /// Wraps a dropdown so that `reset_menus` drops its open state.
 pub fn menu_wrap<'a, M: 'a>(e: impl Into<Element<'a, M>>, width: Length) -> Element<'a, M> {
     let e: Element<'a, M> = e.into();
-    if MENU_EPOCH.with(|e| e.get()) % 2 == 0 {
+    if MENU_EPOCH.with(|e| e.get()).is_multiple_of(2) {
         container(e).width(width).into()
     } else {
         iced::widget::column![e].width(width).into()

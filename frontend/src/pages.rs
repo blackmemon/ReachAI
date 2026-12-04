@@ -157,29 +157,16 @@ fn banner<'a>(s: &'a State, p: ui::P, keys: &[&str]) -> Option<El<'a>> {
                                 .width(3)
                                 .height(Length::Fill)
                                 .style(ui::fill(|p| p.c3, 0.0)),
-                            container(if phone() {
-                                // narrow screen: the badge, the text and the button stack
-                                Element::from(
-                                    column![
-                                        ui::badge("Disconnected".into(), ui::BK::Mut),
-                                        ui::t(msg, 14.0).color(p.fg).width(Length::Fill),
-                                        ui::btn(p, ui::K::Out, "Connect", None, true)
-                                            .on_press(Msg::Go("settings:integrations".into())),
-                                    ]
-                                    .spacing(8),
-                                )
-                            } else {
-                                Element::from(
-                                    row![
-                                        ui::badge("Disconnected".into(), ui::BK::Mut),
-                                        ui::t(msg, 14.0).color(p.fg).width(Length::Fill),
-                                        ui::btn(p, ui::K::Out, "Connect", None, true)
-                                            .on_press(Msg::Go("settings:integrations".into())),
-                                    ]
-                                    .spacing(12)
-                                    .align_y(Center),
-                                )
-                            })
+                            container(
+                                row![
+                                    ui::badge("Disconnected".into(), ui::BK::Mut),
+                                    ui::t(msg, 14.0).color(p.fg).width(Length::Fill),
+                                    ui::btn(p, ui::K::Out, "Connect", None, true)
+                                        .on_press(Msg::Go("settings:integrations".into())),
+                                ]
+                                .spacing(12)
+                                .align_y(Center)
+                            )
                             .padding([13, 16])
                             .width(Length::Fill),
                         ]
@@ -206,6 +193,13 @@ fn tabs<'a>(s: &State, names: &[&str]) -> El<'a> {
     let mut r = row![].spacing(2);
     for (i, n) in names.iter().enumerate() {
         r = r.push(tab_btn(n, s.ptab == i, Msg::PTab(i)));
+    }
+    if phone() {
+        // a phone shows all tabs, in as many lines as they need (like the reference)
+        return container(r.wrap().vertical_spacing(2))
+            .padding(3)
+            .style(ui::fill(|p| p.mutc, 10.0))
+            .into();
     }
     let pill = container(r).padding(3).style(ui::fill(|p| p.mutc, 10.0));
     if narrow() {
@@ -283,18 +277,7 @@ pub fn page(s: &State) -> Option<El<'_>> {
             s,
             &TblOpts {
                 link_cols: vec!["company"],
-                cols: Some(vec![
-                    ("name", "Name"),
-                    ("company", "Company"),
-                    ("industry", "Industry"),
-                    ("job_title", "Job Title"),
-                    ("phone_number", "Phone Number"),
-                    ("email", "Email"),
-                    ("links", "Links"),
-                    ("website", "Website"),
-                    ("location", "Location"),
-                    ("status", "Status"),
-                ]),
+                cols: Some(crate::app::PEOPLE_COLS.to_vec()),
                 ..Default::default()
             },
         ),
@@ -1176,15 +1159,31 @@ fn domains(s: &State, p: ui::P) -> El<'_> {
                             "Check the SPF, DKIM and DMARC records of a domain.",
                             12.0
                         ),
-                        row![
-                            ui::input("example.com", &s.extra.domain_in)
-                                .on_input(Msg::DomainInput)
-                                .on_submit(Msg::CheckDomain)
-                                .width(Length::Fill),
-                            go_btn
-                        ]
-                        .spacing(8)
-                        .align_y(Center),
+                        if phone() {
+                            // phone: the box on its own line, the button full width under it
+                            Element::from(
+                                column![
+                                    ui::input("example.com", &s.extra.domain_in)
+                                        .on_input(Msg::DomainInput)
+                                        .on_submit(Msg::CheckDomain)
+                                        .width(Length::Fill),
+                                    go_btn.width(Length::Fill)
+                                ]
+                                .spacing(8),
+                            )
+                        } else {
+                            Element::from(
+                                row![
+                                    ui::input("example.com", &s.extra.domain_in)
+                                        .on_input(Msg::DomainInput)
+                                        .on_submit(Msg::CheckDomain)
+                                        .width(Length::Fill),
+                                    go_btn
+                                ]
+                                .spacing(8)
+                                .align_y(Center),
+                            )
+                        },
                     ]
                     .spacing(8),
                 )
@@ -1239,8 +1238,7 @@ fn domains(s: &State, p: ui::P) -> El<'_> {
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding([16, 20]),
-        ])
-        .into(),
+        ]),
         _ => table_card(
             s,
             &TblOpts {
@@ -1321,7 +1319,7 @@ fn calls(s: &State, p: ui::P) -> El<'_> {
                 .push(ui::hline(|p| p.bd));
         }
         c = c.push(container(pager(s, p)).padding([12, 20]));
-        card(c)
+        card(wide(c.into(), 720.0))
     } else {
         table_card(
             s,
@@ -1645,7 +1643,7 @@ fn meetings(s: &State, p: ui::P) -> El<'_> {
                 .filter(|r| fv(r, "status") == "Scheduled" && fv(r, "date") >= today)
                 .count();
             let done = held + cancelled + noshow;
-            let rate = if done == 0 { "-".to_string() } else { format!("{}%", held * 100 / done) };
+            let rate = (held * 100).checked_div(done).map(|r| format!("{r}%")).unwrap_or_else(|| "-".to_string());
             let mut hosts: Vec<(String, [usize; 4])> = vec![];
             for r in rows {
                 let h = fv(r, "host");
@@ -1732,7 +1730,7 @@ fn meetings(s: &State, p: ui::P) -> El<'_> {
                 .collect();
             card(column![
                 head(p, "Integrations", "These features need a connection. Nothing here is simulated.", vec![]),
-                grid(p, &[("Feature", 3), ("Status", 2), ("Provider", 2), ("What is needed", 8)], rows),
+                grid(p, &[("Feature", 3), ("Status", 3), ("Provider", 2), ("What is needed", 8)], rows),
             ])
         }
     };
@@ -1813,7 +1811,7 @@ fn calendar(s: &State, p: ui::P) -> El<'_> {
         );
     }
     grid = grid.push(wk).push(ui::hline(|p| p.bd));
-    let weeks = (offset + dim + 6) / 7;
+    let weeks = (offset + dim).div_ceil(7);
     for w in 0..weeks {
         let mut line = row![];
         for dow in 0..7u32 {
@@ -2091,7 +2089,6 @@ fn followups(s: &State, p: ui::P) -> El<'_> {
             grid(p, &[("Step", 3), ("Type", 2), ("Reached", 1), ("Emails sent", 1), ("Delivery", 1), ("Open", 1), ("Click", 1), ("Reply", 1), ("Bounce", 1), ("Meetings", 1), ("Tasks done", 1)], vec![]),
             empty_note(p, "No per-step results are stored yet (Not built)."),
         ])
-        .into()
     };
     with_banner(
         s,
@@ -2213,7 +2210,15 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
         .padding([5, 10])
         .style(ui::outline(
             |p| p.card,
-            move |p| if cur { p.pri_ink } else { p.bd },
+            move |p| {
+                if cur {
+                    p.pri_ink
+                } else if past {
+                    ui::alpha(p.suc, 0.55)
+                } else {
+                    p.bd
+                }
+            },
             8.0,
         ))
         .into()
@@ -2413,7 +2418,7 @@ fn contract_detail<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
     let body: El = if s.ptab == 1 {
         body
     } else {
-        card(container(body).padding(20)).into()
+        card(container(body).padding(20))
     };
     column![
         container(top),
@@ -2577,8 +2582,7 @@ fn template_editor<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
                 .spacing(8),
             )
             .padding(24),
-        )
-        .into(),
+        ),
         3 => card(
             container(
                 column![
@@ -2588,9 +2592,8 @@ fn template_editor<'a>(s: &'a State, r: &'a RecordView, p: ui::P) -> El<'a> {
                 .spacing(12),
             )
             .padding(20),
-        )
-        .into(),
-        _ => card(container(ui::muted(p, "Not built: the message body is not stored for templates.", 14.0)).padding(20)).into(),
+        ),
+        _ => card(container(ui::muted(p, "Not built: the message body is not stored for templates.", 14.0)).padding(20)),
     };
     let right = column![tabs_el, pane].spacing(16).width(Length::Fill);
     let body: El = if narrow() {
@@ -2964,7 +2967,15 @@ pub fn filter_drawer(s: &State) -> El<'_> {
     // One value list per column (the artifact's filter drawer). Select columns list their options,
     // other columns list the values on the loaded page.
     let mut blocks = column![].spacing(12);
-    for col in res.table_cols() {
+    let fcols: Vec<shared::Column> = if res.key == "people" {
+        crate::app::PEOPLE_COLS
+            .iter()
+            .filter_map(|(k, _)| res.col(k).copied())
+            .collect()
+    } else {
+        res.table_cols().copied().collect()
+    };
+    for col in fcols.iter() {
         let mut opts: Vec<String> = if col.kind == ColKind::Select {
             col.options.iter().map(|o| o.to_string()).collect()
         } else {
@@ -3497,15 +3508,28 @@ fn note_box<'a>(p: ui::P, lead: &str, rest: &str) -> El<'a> {
                 .width(3)
                 .height(Length::Fill)
                 .style(ui::fill(|p| p.c3, 0.0)),
-            container(
-                row![
-                    ui::tb(lead.to_string(), 14.0).color(p.fg),
-                    ui::t(rest.to_string(), 14.0)
-                        .color(p.fg)
-                        .width(Length::Fill)
-                ]
-                .align_y(Center)
-            )
+            container(if phone() && !lead.is_empty() {
+                // phone: the bold lead on its own line, the text under it
+                Element::from(
+                    column![
+                        ui::tb(lead.to_string(), 14.0).color(p.fg),
+                        ui::t(rest.to_string(), 14.0)
+                            .color(p.fg)
+                            .width(Length::Fill)
+                    ]
+                    .spacing(2),
+                )
+            } else {
+                Element::from(
+                    row![
+                        ui::tb(lead.to_string(), 14.0).color(p.fg),
+                        ui::t(rest.to_string(), 14.0)
+                            .color(p.fg)
+                            .width(Length::Fill)
+                    ]
+                    .align_y(Center),
+                )
+            })
             .padding([13, 16])
             .width(Length::Fill),
         ]
@@ -3561,7 +3585,7 @@ fn grid<'a>(p: ui::P, cols: &[(&str, u16)], rows: Vec<Vec<El<'a>>>) -> El<'a> {
             .push(ui::hline(|p| p.bd))
             .push(container(r).padding([14, 20]));
     }
-    wide(c.into(), 640.0)
+    wide(c.into(), 780.0)
 }
 
 fn th_row<'a>(p: ui::P, cols: Vec<(&str, Length)>) -> El<'a> {
@@ -3590,45 +3614,174 @@ fn set_card<'a>(p: ui::P, title: &str, sub: &str, body: El<'a>) -> El<'a> {
     ])
 }
 
+/// Multi-line text box for a Settings field (its text lives in `s.set.editors`).
+fn area<'a>(s: &'a State, key: &str, ph: &str, editable: bool) -> El<'a> {
+    match s.set.editors.get(key) {
+        Some(c) => {
+            let k = key.to_string();
+            let e = iced::widget::text_editor(c)
+                .placeholder(ph.to_string())
+                .size(14)
+                .height(Length::Fixed(96.0))
+                .padding([9, 12])
+                .style(ui::editor_style);
+            if editable {
+                e.on_action(move |a| Msg::Editor(k.clone(), a)).into()
+            } else {
+                e.into()
+            }
+        }
+        None => Space::new().height(96).into(),
+    }
+}
+
 pub fn settings_tab(s: &State) -> Option<El<'_>> {
     let p = ui::pal_of(s.dark);
     let manage = can(s, "settings", "manage");
     Some(match s.set.tab.as_str() {
         "grid" => {
-            let cur = s.set.values.get("pageSize").cloned().unwrap_or_default();
-            let sel = if cur.is_empty() {
+            let v = |k: &str| s.set.values.get(k).cloned().unwrap_or_default();
+            let dens = if v("density").is_empty() {
+                "Comfortable".to_string()
+            } else {
+                v("density")
+            };
+            let psz = if v("pageSize").is_empty() {
                 "25".to_string()
             } else {
-                cur.clone()
+                v("pageSize")
             };
-            let opts: Vec<String> = ["10", "25", "50", "100"]
-                .iter()
-                .map(|x| x.to_string())
-                .collect();
-            let body = column![
+            let opts = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            let cols = if phone() { 1 } else { 3 };
+            let cells: Vec<El> = vec![
+                column![
+                    ui::label("Table density").color(p.fg),
+                    ui::pick(
+                        opts(&["Compact", "Comfortable", "Spacious"]),
+                        Some(dens),
+                        |x: String| Msg::SetField("density".into(), x)
+                    )
+                    .width(Length::Fill)
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .into(),
+                column![
+                    ui::label("Row height (px, 40 to 96)").color(p.fg),
+                    ui::input("Comfortable is 65", &v("rowHeight"))
+                        .on_input(|x| Msg::SetField("rowHeight".into(), x))
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .into(),
                 column![
                     ui::label("Default page size").color(p.fg),
-                    ui::pick(opts, Some(sel), |v: String| Msg::SetField(
-                        "pageSize".into(),
-                        v
-                    ))
-                    .width(Length::Fixed(260.0)),
+                    ui::pick(opts(&["10", "25", "50", "100"]), Some(psz), |x: String| {
+                        Msg::SetField("pageSize".into(), x)
+                    })
+                    .width(Length::Fill)
                 ]
-                .spacing(8),
+                .spacing(8)
+                .width(Length::Fill)
+                .into(),
+            ];
+            let mut g = column![].spacing(16).width(Length::Fill);
+            let mut it = cells.into_iter().peekable();
+            while it.peek().is_some() {
+                let mut r = row![].spacing(16).width(Length::Fill);
+                for _ in 0..cols {
+                    r = r.push(
+                        it.next()
+                            .unwrap_or_else(|| Space::new().width(Length::Fill).into()),
+                    );
+                }
+                g = g.push(r);
+            }
+            g = g.push(
                 row![
                     ui::btn(p, ui::K::Pri, "Save", None, false).on_press(Msg::SetSave),
                     ui::btn(p, ui::K::Out, "Reset to defaults", None, false)
-                        .on_press(Msg::SetField("pageSize".into(), "25".into())),
+                        .on_press(Msg::GridReset),
                 ]
                 .spacing(8),
-            ]
-            .spacing(16);
-            set_card(
+            );
+            let display = set_card(
                 p,
                 "Table display",
-                "How many rows the data tables load. Applies the next time a page is opened.",
-                body.into(),
-            )
+                "Applied to the data tables the next time a page is opened.",
+                g.into(),
+            );
+            let mut out = column![display].spacing(16);
+            for (res, title) in [
+                ("people", "People columns"),
+                ("companies", "Companies columns"),
+            ] {
+                let order = crate::app::grid_order(&s.set.values, res);
+                let labels: Vec<(String, String)> = registry::resource(res)
+                    .map(|r| {
+                        r.table_cols()
+                            .map(|c| (c.key.to_string(), c.label.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut c = column![th_row(
+                    p,
+                    vec![
+                        ("Column", Length::FillPortion(4)),
+                        ("Shown", Length::FillPortion(2)),
+                        ("Order", Length::Fixed(130.0))
+                    ]
+                )];
+                let n = order.len();
+                for (i, (k, on)) in order.iter().enumerate() {
+                    let label = labels
+                        .iter()
+                        .find(|(kk, _)| kk == k)
+                        .map(|(_, l)| l.clone())
+                        .unwrap_or(k.clone());
+                    let (r1, k1, r2, k2, r3, k3) = (
+                        res.to_string(),
+                        k.clone(),
+                        res.to_string(),
+                        k.clone(),
+                        res.to_string(),
+                        k.clone(),
+                    );
+                    let shown = if i == 0 {
+                        ui::check(true)
+                    } else {
+                        ui::check(*on).on_toggle(move |v| Msg::GridCol(r1.clone(), k1.clone(), v))
+                    };
+                    c = c.push(ui::hline(|p| p.bd)).push(
+                        container(
+                            row![
+                                container(ui::t(label, 14.0).color(p.fg))
+                                    .width(Length::FillPortion(4)),
+                                container(shown).width(Length::FillPortion(2)),
+                                row![
+                                    ui::btn(p, ui::K::Out, "Up", None, true).on_press_maybe(
+                                        (i > 1).then(|| Msg::GridMove(r2.clone(), k2.clone(), -1))
+                                    ),
+                                    ui::btn(p, ui::K::Out, "Down", None, true).on_press_maybe(
+                                        (i > 0 && i + 1 < n).then(|| Msg::GridMove(
+                                            r3.clone(),
+                                            k3.clone(),
+                                            1
+                                        ))
+                                    ),
+                                ]
+                                .spacing(4)
+                                .width(130),
+                            ]
+                            .spacing(12)
+                            .align_y(Center),
+                        )
+                        .padding([10, 20]),
+                    );
+                }
+                out = out.push(set_card(p, title, "Show, hide and reorder. The first column always stays. Press Save above to keep the changes.", wide(c.into(), 420.0)));
+            }
+            out.into()
         }
         "company" => {
             const SIZES: [&str; 7] = [
@@ -3649,16 +3802,16 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                 ("name", "Company name", 0),
                 ("website", "Company website", 0),
                 ("industry", "Industry", 0),
-                ("description", "Company description", 0),
-                ("products", "Products and services", 0),
-                ("audience", "Target audience", 0),
+                ("description", "Company description", 3),
+                ("products", "Products and services", 3),
+                ("audience", "Target audience", 3),
                 ("targetIndustries", "Target industries", 0),
                 ("size", "Company size", 1),
                 ("model", "Business model", 2),
                 ("markets", "Main markets", 0),
                 ("location", "Company location", 0),
-                ("usp", "Unique selling points", 0),
-                ("advantages", "Competitive advantages", 0),
+                ("usp", "Unique selling points", 3),
+                ("advantages", "Competitive advantages", 3),
             ];
             let cols = if phone() {
                 1
@@ -3673,7 +3826,9 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                 for (k, l, kind) in chunk {
                     let kk = k.to_string();
                     let cur = s.set.values.get(*k).cloned().unwrap_or_default();
-                    let el: El = if *kind == 0 {
+                    let el: El = if *kind == 3 {
+                        area(s, k, l, manage)
+                    } else if *kind == 0 {
                         let t = ui::input(l, &cur);
                         if manage {
                             t.on_input(move |v| Msg::SetField(kk.clone(), v)).into()
@@ -3848,6 +4003,29 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                         |v: String| Msg::SetTheme(v == "Dark")
                     )
                     .width(Length::Fixed(260.0)),
+                    ui::label("Start page").color(p.fg),
+                    ui::pick(
+                        crate::app::PAGE_KEYS
+                            .iter()
+                            .map(|(_, l)| l.to_string())
+                            .collect::<Vec<_>>(),
+                        Some(
+                            crate::app::PAGE_KEYS
+                                .iter()
+                                .find(|(k, _)| *k
+                                    == s.set.values.get("startPage").cloned().unwrap_or_default())
+                                .map(|(_, l)| l.to_string())
+                                .unwrap_or("Dashboard".into())
+                        ),
+                        |v: String| Msg::StartPage(
+                            crate::app::PAGE_KEYS
+                                .iter()
+                                .find(|(_, l)| *l == v)
+                                .map(|(k, _)| k.to_string())
+                                .unwrap_or("dashboard".into())
+                        )
+                    )
+                    .width(Length::Fixed(260.0)),
                 ]
                 .spacing(8)
                 .into(),
@@ -3915,6 +4093,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                         ("Email", Length::FillPortion(3)),
                         ("Role", Length::FillPortion(2)),
                         ("Status", Length::FillPortion(2)),
+                        ("Invitation", Length::FillPortion(2)),
                         ("Actions", Length::Fixed(130.0)),
                     ]
                 ),
@@ -3926,17 +4105,39 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                 let st = if active { "Active" } else { "Switched off" };
                 let mut act = row![].width(130);
                 if manage {
+                    // one real menu per person: resend the invite, change the role, switch off or on
+                    let invited = sv(&u["invite"]) == "Invited";
+                    let mut choices: Vec<String> = vec![];
+                    if invited {
+                        choices.push("Resend invite".into());
+                    }
+                    let cur = sv(&u["role"]);
+                    for r in s.set.roles["roles"].as_array().cloned().unwrap_or_default() {
+                        let n = sv(&r["name"]);
+                        if n != cur {
+                            choices.push(format!("Make {n}"));
+                        }
+                    }
+                    choices.push(if active {
+                        "Switch off".into()
+                    } else {
+                        "Switch on".into()
+                    });
+                    let uid = id.clone();
                     act = act.push(
-                        ui::btn(
-                            p,
-                            ui::K::Out,
-                            if active { "Switch off" } else { "Switch on" },
-                            None,
-                            true,
-                        )
-                        .on_press(Msg::UserActive(id, !active)),
+                        ui::pick(choices, None::<String>, move |c: String| {
+                            Msg::UserAct(uid.clone(), c)
+                        })
+                        .placeholder("Actions")
+                        .width(Length::Fill),
                     );
                 }
+                let inv = sv(&u["invite"]);
+                let inv_cell = if inv.is_empty() {
+                    "Accepted".to_string()
+                } else {
+                    inv
+                };
                 let line = row![
                     container({
                         let you =
@@ -3958,6 +4159,15 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                         .width(Length::FillPortion(2)),
                     container(ui::badge(st.to_string(), ui::status_kind(st)))
                         .width(Length::FillPortion(2)),
+                    container(ui::badge(
+                        inv_cell.clone(),
+                        if inv_cell == "Accepted" {
+                            ui::BK::Ok
+                        } else {
+                            ui::BK::Warn
+                        }
+                    ))
+                    .width(Length::FillPortion(2)),
                     act,
                 ]
                 .spacing(12)
@@ -3966,7 +4176,7 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                     .push(container(line).padding([14, 20]))
                     .push(ui::hline(|p| p.bd));
             }
-            let mut out = column![card(wide(c.into(), 760.0))].spacing(16);
+            let mut out = column![card(wide(c.into(), 900.0))].spacing(16);
             if manage {
                 let roles: Vec<String> = s.set.roles["roles"]
                     .as_array()
@@ -4240,38 +4450,30 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
                 }
                 set_card(p, "Available AI capabilities", "", wide(c.into(), 520.0))
             };
-            let mut pr = column![
-                row![
-                    ui::badge(
-                        if custom {
-                            "Custom".into()
-                        } else {
-                            "Default".into()
-                        },
-                        if custom { ui::BK::Info } else { ui::BK::Mut }
-                    ),
-                    ui::muted(p, "System prompt used by the assistant", 12.0),
-                ]
-                .spacing(8)
-                .align_y(Center),
-                ui::input("System prompt", &s.set.prompt_text).on_input(Msg::PromptEdit),
-            ]
+            let mut pr = column![ui::muted(
+                p,
+                if custom {
+                    "Now in use: a custom prompt"
+                } else {
+                    "Now in use: Built-in default prompt"
+                },
+                12.0
+            )]
             .spacing(10);
+            let mut bt = row![ui::btn(p, ui::K::Pri, "View Prompt", None, false)
+                .on_press(Msg::OpenPrompt(Some(false)))]
+            .spacing(8);
             if can(s, "assistant", "manage") {
-                pr = pr.push(
-                    row![
-                        ui::btn(p, ui::K::Pri, "Save prompt", None, false)
-                            .on_press(Msg::PromptSave),
-                        ui::btn(p, ui::K::Out, "Reset to default", None, false)
-                            .on_press(Msg::PromptReset),
-                    ]
-                    .spacing(8),
+                bt = bt.push(
+                    ui::btn(p, ui::K::Out, "Edit prompt", None, false)
+                        .on_press(Msg::OpenPrompt(Some(true))),
                 );
             }
+            pr = pr.push(bt);
             let prompt = set_card(
                 p,
                 "Default system prompt",
-                "Edit what the assistant is told before every chat.",
+                "The built-in instructions the AI Assistant follows. They are stored separately from your messages and conversation history.",
                 pr.into(),
             );
             // chat
@@ -4543,30 +4745,64 @@ pub fn settings_tab(s: &State) -> Option<El<'_>> {
             out.into()
         }
         "notif" => {
-            let mut c = column![].spacing(0);
-            for (k, l) in NOTIF_FIELDS {
-                let kk = k.to_string();
-                let on = s.set.values.get(*k).map(|v| v == "true").unwrap_or(false);
+            const EV: [(&str, &str); 10] = [
+                ("replies", "New prospect replies"),
+                ("email", "Email activity"),
+                ("calls", "Completed calls"),
+                ("meetings", "Upcoming meetings"),
+                ("meetchg", "Meeting changes"),
+                ("followups", "Follow-up reminders"),
+                ("overdue", "Overdue tasks"),
+                ("sequences", "Sequence activity"),
+                ("contracts", "Contract updates"),
+                ("system", "System notifications"),
+            ];
+            let mut c = column![th_row(
+                p,
+                vec![
+                    ("Event", Length::FillPortion(4)),
+                    ("In-app", Length::FillPortion(1)),
+                    ("Email", Length::FillPortion(1))
+                ]
+            )];
+            for (k, l) in EV {
+                let (ka, ke) = (format!("{k}_app"), format!("{k}_email"));
+                // in-app defaults to on, email to off, as in the reference
+                let on_a = s.set.values.get(&ka).map(|v| v != "false").unwrap_or(true);
+                let on_e = s.set.values.get(&ke).map(|v| v == "true").unwrap_or(false);
                 c = c.push(ui::hline(|p| p.bd)).push(
                     container(
                         row![
-                            ui::t(*l, 14.0).color(p.fg).width(Length::Fill),
-                            ui::check(on).on_toggle(move |v| Msg::SetBool(kk.clone(), v)),
+                            container(ui::t(l, 14.0).color(p.fg)).width(Length::FillPortion(4)),
+                            container(
+                                ui::check(on_a).on_toggle(move |v| Msg::SetBool(ka.clone(), v))
+                            )
+                            .width(Length::FillPortion(1)),
+                            container(
+                                ui::check(on_e).on_toggle(move |v| Msg::SetBool(ke.clone(), v))
+                            )
+                            .width(Length::FillPortion(1)),
                         ]
                         .align_y(Center),
                     )
-                    .padding([14, 0]),
+                    .padding([14, 20]),
                 );
             }
-            c = c
-                .push(Space::new().height(12))
-                .push(ui::btn(p, ui::K::Pri, "Save", None, false).on_press(Msg::SetSave));
-            set_card(
+            c = c.push(Space::new().height(12)).push(
+                container(ui::btn(p, ui::K::Pri, "Save", None, false).on_press(Msg::SetSave))
+                    .padding([0, 20]),
+            );
+            let body = set_card(
                 p,
                 "Notifications",
-                "Choose which events tell you.",
-                c.into(),
-            )
+                "Choose how you want to be told about each event.",
+                wide(c.into(), 320.0),
+            );
+            if disconnected(s, "email") {
+                column![note_box(p, "", "No email provider is connected. Email notifications are saved as a preference and will start when a provider is connected."), body].spacing(16).into()
+            } else {
+                body
+            }
         }
         _ => return None,
     })

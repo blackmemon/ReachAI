@@ -248,6 +248,10 @@ fn tab(l: &str, on: bool, t: u8) -> Element<'static, Msg> {
 }
 
 fn home(s: &State) -> Element<'_, Msg> {
+    iced::widget::responsive(move |size| home_at(s, size.width)).into()
+}
+
+fn home_at(s: &State, w: f32) -> Element<'_, Msg> {
     let inp =
         |label: &'static str, v: &str, f: fn(String) -> Msg, secret: bool| -> Element<'_, Msg> {
             text_input(label, v)
@@ -296,10 +300,25 @@ fn home(s: &State) -> Element<'_, Msg> {
     if s.tab == 1 {
         f = f.push(text("The first person of a company becomes its Owner. Passwords need at least 12 characters.").size(12).color(muted(s)));
     }
+    let narrow = w < 700.0;
     let hero = column![
-        text("Find leads. Reach them. Close deals.").size(34).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::GEIST }),
-        text("ReachAI finds leads, enriches data, verifies emails, runs personalised cold email sequences with automatic follow-ups, and manages replies, calls, meetings and contracts in one place.").size(16).color(muted(s)),
+        text("Find leads. Reach them. Close deals.").size(if narrow { 26 } else { 34 }).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::GEIST }),
+        text("ReachAI finds leads, enriches data, verifies emails, runs personalised cold email sequences with automatic follow-ups, and manages replies, calls, meetings and contracts in one place.").size(if narrow { 14 } else { 16 }).color(muted(s)),
     ].spacing(12).max_width(560);
+    if narrow {
+        // phone: the sign-in form comes first, so it is on the first screen
+        return container(
+            column![
+                container(f.width(Length::Fill))
+                    .padding(16)
+                    .style(ui::card_s),
+                hero
+            ]
+            .spacing(24),
+        )
+        .padding(16)
+        .into();
+    }
     container(
         row![hero, container(f.width(380)).padding(24).style(ui::card_s)]
             .spacing(48)
