@@ -169,6 +169,7 @@ enum Dialog {
     Import(ImportDlg),
     Integ(IntegDlg),
     AddContacts(AcDlg),
+    AddToList(AddToListDlg),
     /// View (false) or edit (true) the assistant's system prompt
     Prompt(bool),
 }
@@ -181,6 +182,13 @@ struct AcDlg {
     seq: Option<String>,
     q: String,
     sel: std::collections::BTreeSet<String>,
+}
+
+struct AddToListDlg {
+    resource: String,
+    record_ids: Vec<String>,
+    lists: Vec<(String, String)>,
+    selected: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -237,6 +245,9 @@ struct Extra {
 struct State {
     /// a dropdown menu is open (Escape closes it before the drawer or dialog)
     menu_open: bool,
+    active_dropdown: Option<u32>,
+    active_dropdown_multi: bool,
+    dropdown_search: String,
     tbl_x: f32,
     tbl_y: f32,
     extra: Extra,
@@ -265,6 +276,8 @@ struct State {
     dash: Value,
     tbl: Table,
     record: Option<RecordView>,
+    pending_record_resource: Option<String>,
+    list_members: Vec<Value>,
     dialog: Dialog,
     set: Settings,
 }
@@ -316,8 +329,9 @@ enum Msg {
     TabKey(bool),
     /// Escape: close the dialog, the filter drawer or the open drawer.
     EscKey,
-    /// A dropdown menu opened (true) or closed (false).
-    Menu(bool),
+    /// A dropdown menu opened or closed.
+    Menu(u32, bool, bool),
+    DropdownSearch(u32, String),
     /// Contract detail: set the status to Completed and save.
     CompleteContract,
     ImPreview(Result<Value, String>),
@@ -333,6 +347,12 @@ enum Msg {
     AcQuery(String),
     AcToggle(String, bool),
     AcSubmit,
+    OpenAddToList,
+    ListOptions(Result<Value, String>),
+    ListToggle(String, bool),
+    ListSubmit,
+    ListAdded(Result<Value, String>),
+    ListMembers(Result<Value, String>),
     DomainInput(String),
     CheckDomain,
     DomainMade(Result<Value, String>),
@@ -375,6 +395,9 @@ enum Msg {
     New,
     Rec(Result<Value, String>),
     Edit(String, String),
+    ContactValue(String, usize, String),
+    ContactAdd(String),
+    ContactRemove(String, usize),
     Save,
     Saved(Result<Value, String>),
     AskDelete,
@@ -491,6 +514,9 @@ fn boot() -> (State, Task<Msg>) {
         auth_tab: 0,
         revealed: Default::default(),
         menu_open: false,
+        active_dropdown: None,
+        active_dropdown_multi: false,
+        dropdown_search: String::new(),
         tbl_x: 0.0,
         tbl_y: 0.0,
         booted: false,
@@ -513,6 +539,8 @@ fn boot() -> (State, Task<Msg>) {
         dash: Value::Null,
         tbl: Table::default(),
         record: None,
+        pending_record_resource: None,
+        list_members: Vec::new(),
         dialog: Dialog::None,
         set: Settings::default(),
     };
@@ -583,6 +611,22 @@ fn sv(v: &Value) -> String {
         o => o.to_string(),
     }
 }
+
+fn contact_values(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        vec![String::new()]
+    } else {
+        value
+            .split(';')
+            .map(|part| part.trim().to_string())
+            .collect()
+    }
+}
+
+fn is_multi_contact_field(resource: &str, key: &str) -> bool {
+    matches!(resource, "people" | "companies")
+        && matches!(key, "phone_number" | "email" | "links" | "website")
+}
 fn page_perm(page: &str) -> &'static str {
     registry::resource(page)
         .map(|r| r.perm)
@@ -635,7 +679,14 @@ fn go(s: &mut State, page: String) -> Task<Msg> {
         Task::none()
     };
     let kp = kpi_loads(s, &page);
-    Task::batch([banner, kp, go_inner(s, page)])
+    let reset_scroll = iced::widget::operation::scroll_to(
+        iced::widget::Id::new("main-page-scroll"),
+        iced::widget::scrollable::AbsoluteOffset {
+            x: None,
+            y: Some(0.0),
+        },
+    );
+    Task::batch([banner, kp, go_inner(s, page), reset_scroll])
 }
 
 /// Exact counts for the numbers shown on a page (one small query each: page size 1, total only).
@@ -857,14 +908,39 @@ fn settings_load(s: &mut State) -> Task<Msg> {
 }
 
 fn update(s: &mut State, m: Msg) -> Task<Msg> {
-    // A selection closes the menu without telling us, so any other message clears the flag.
+    // Keep a multi-select menu open while its options or search field are being changed.
+    let dropdown_selection = matches!(
+        &m,
+        Msg::Edit(..)
+            | Msg::FilterPick(..)
+            | Msg::QuickFilter(..)
+            | Msg::FCol(..)
+            | Msg::FOp(..)
+            | Msg::SetField(..)
+            | Msg::ExFormat(..)
+            | Msg::Map(..)
+            | Msg::OnDup(..)
+            | Msg::AcSeq(..)
+            | Msg::IntProvider(..)
+            | Msg::InvRole(..)
+            | Msg::PermRole(..)
+    );
     if s.menu_open
         && !matches!(
-            m,
-            Msg::Menu(_) | Msg::EscKey | Msg::TabKey(_) | Msg::PasteKey | Msg::TblScroll(..)
+            &m,
+            Msg::Menu(..)
+                | Msg::DropdownSearch(..)
+                | Msg::EscKey
+                | Msg::TabKey(_)
+                | Msg::PasteKey
+                | Msg::TblScroll(..)
         )
+        && !(s.active_dropdown_multi && dropdown_selection)
     {
         s.menu_open = false;
+        s.active_dropdown = None;
+        s.active_dropdown_multi = false;
+        s.dropdown_search.clear();
     }
     match m {
         Msg::Reveal(k) => {
@@ -990,10 +1066,11 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::FCol(c) => s.tbl.f_col = Some(c),
         Msg::FilterPick(c, v) => {
             s.tbl.q.filters.retain(|f| f.col != c);
-            if v != "Any" {
+            if !v.is_empty() && v != "Any" {
+                let op = if v.contains(',') { "in" } else { "eq" };
                 s.tbl.q.filters.push(Filter {
                     col: c,
-                    op: "eq".into(),
+                    op: op.into(),
                     value: v,
                 });
             }
@@ -1057,18 +1134,52 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         // ---- record ----
         Msg::Open(id) => {
             s.ptab = 0;
-            return call(
+            let resource = if s.tbl.res == "enrichment" {
+                s.tbl
+                    .data
+                    .as_ref()
+                    .and_then(|page| page.rows.iter().find(|row| row.id == id))
+                    .map(|row| {
+                        if row.data.get("kind").map(sv).as_deref() == Some("People") {
+                            "people".to_string()
+                        } else {
+                            "companies".to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| s.tbl.res.clone())
+            } else {
+                s.tbl.res.clone()
+            };
+            s.pending_record_resource = Some(resource.clone());
+            let record = call(
                 s,
                 "GET",
-                format!("/api/records/{}/{}", s.tbl.res, id),
+                format!("/api/records/{resource}/{id}"),
                 None,
                 Msg::Rec,
             );
+            if resource == "lists" {
+                s.list_members.clear();
+                return Task::batch([
+                    record,
+                    call(
+                        s,
+                        "GET",
+                        format!("/api/lists/{id}/members"),
+                        None,
+                        Msg::ListMembers,
+                    ),
+                ]);
+            }
+            s.list_members.clear();
+            return record;
         }
         Msg::New if s.page == "followups" && s.ptab == 0 => {
             return update(s, Msg::OpenAddContacts);
         }
         Msg::New => {
+            s.list_members.clear();
+            s.pending_record_resource = None;
             let mut fields = BTreeMap::new();
             if s.tbl.res == "templates" {
                 // the artifact's editor starts on Intro / Active
@@ -1083,10 +1194,105 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 confirm_delete: false,
             });
         }
+        Msg::OpenAddToList => {
+            if !matches!(s.tbl.res.as_str(), "people" | "companies") || s.tbl.selected.is_empty() {
+                return Task::none();
+            }
+            let resource = s.tbl.res.clone();
+            let kind = if resource == "people" {
+                "Contacts"
+            } else {
+                "Companies"
+            };
+            s.dialog = Dialog::AddToList(AddToListDlg {
+                resource,
+                record_ids: s.tbl.selected.iter().cloned().collect(),
+                lists: Vec::new(),
+                selected: BTreeSet::new(),
+            });
+            let body = json!({
+                "page": 1,
+                "page_size": 100,
+                "search": "",
+                "filters": [{"col": "type", "op": "eq", "value": kind}],
+                "sort": []
+            });
+            return call(
+                s,
+                "POST",
+                "/api/records/lists/query".into(),
+                Some(body),
+                Msg::ListOptions,
+            );
+        }
+        Msg::ListOptions(Ok(value)) => {
+            let parsed = serde_json::from_value::<Page>(value);
+            match parsed {
+                Ok(page) => {
+                    if let Dialog::AddToList(d) = &mut s.dialog {
+                        d.lists = page
+                            .rows
+                            .into_iter()
+                            .map(|r| (r.id, r.data.get("list").map(sv).unwrap_or_default()))
+                            .collect();
+                    }
+                }
+                Err(_) => err(s, "The list options could not be understood.".into()),
+            }
+        }
+        Msg::ListOptions(Err(error)) => err(s, error),
+        Msg::ListToggle(id, on) => {
+            if let Dialog::AddToList(d) = &mut s.dialog {
+                if on {
+                    d.selected.insert(id);
+                } else {
+                    d.selected.remove(&id);
+                }
+            }
+        }
+        Msg::ListSubmit => {
+            let Dialog::AddToList(d) = &s.dialog else {
+                return Task::none();
+            };
+            if d.selected.is_empty() {
+                err(s, "Choose at least one list.".into());
+                return Task::none();
+            }
+            let body = json!({
+                "list_ids": d.selected.iter().collect::<Vec<_>>(),
+                "resource": d.resource,
+                "record_ids": d.record_ids
+            });
+            return call(
+                s,
+                "POST",
+                "/api/lists/members".into(),
+                Some(body),
+                Msg::ListAdded,
+            );
+        }
+        Msg::ListAdded(Ok(value)) => {
+            let added = sv(&value["added"]);
+            s.dialog = Dialog::None;
+            s.tbl.selected.clear();
+            ok(s, &format!("Added {added} record memberships."));
+            return load_table(s);
+        }
+        Msg::ListAdded(Err(error)) => err(s, error),
+        Msg::ListMembers(Ok(value)) => match serde_json::from_value::<Vec<Value>>(value) {
+            Ok(members) => s.list_members = members,
+            Err(_) => err(s, "The list members could not be understood.".into()),
+        },
+        Msg::ListMembers(Err(error)) => err(s, error),
         Msg::Rec(Ok(v)) => {
             if let Ok(r) = serde_json::from_value::<shared::Row>(v) {
                 let fields = r.data.iter().map(|(k, v)| (k.clone(), sv(v))).collect();
-                let (res, id) = (s.tbl.res.clone(), r.id.clone());
+                let id = r.id.clone();
+                let res = s
+                    .pending_record_resource
+                    .take()
+                    .or_else(|| s.record.as_ref().map(|record| record.res.clone()))
+                    .unwrap_or_else(|| s.tbl.res.clone());
                 s.record = Some(RecordView {
                     res: res.clone(),
                     id: Some(r.id),
@@ -1440,7 +1646,17 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
                 );
             }
         }
-        Msg::Menu(b) => s.menu_open = b,
+        Msg::Menu(id, open, multi) => {
+            s.menu_open = open;
+            s.active_dropdown = open.then_some(id);
+            s.active_dropdown_multi = open && multi;
+            s.dropdown_search.clear();
+        }
+        Msg::DropdownSearch(id, value) => {
+            if s.active_dropdown == Some(id) {
+                s.dropdown_search = value;
+            }
+        }
         Msg::CompleteContract => {
             if let Some(r) = &mut s.record {
                 if r.res == "contracts" {
@@ -1482,6 +1698,9 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::EscKey if s.menu_open => {
             // the top layer is the dropdown: close only that
             s.menu_open = false;
+            s.active_dropdown = None;
+            s.active_dropdown_multi = false;
+            s.dropdown_search.clear();
             ui::reset_menus();
         }
         Msg::EscKey => {
@@ -1768,6 +1987,32 @@ fn update(s: &mut State, m: Msg) -> Task<Msg> {
         Msg::Edit(k, v) => {
             if let Some(r) = &mut s.record {
                 r.fields.insert(k, v);
+            }
+        }
+        Msg::ContactValue(key, index, value) => {
+            if let Some(r) = &mut s.record {
+                let mut values =
+                    contact_values(r.fields.get(&key).map(String::as_str).unwrap_or(""));
+                if let Some(current) = values.get_mut(index) {
+                    *current = value;
+                    r.fields.insert(key, values.join("; "));
+                }
+            }
+        }
+        Msg::ContactAdd(key) => {
+            if let Some(r) = &mut s.record {
+                let value = r.fields.entry(key).or_default();
+                value.push_str("; ");
+            }
+        }
+        Msg::ContactRemove(key, index) => {
+            if let Some(r) = &mut s.record {
+                let mut values =
+                    contact_values(r.fields.get(&key).map(String::as_str).unwrap_or(""));
+                if index < values.len() {
+                    values.remove(index);
+                    r.fields.insert(key, values.join("; "));
+                }
             }
         }
         Msg::Save => {
@@ -2613,6 +2858,7 @@ fn view(s: &State) -> El<'_> {
 }
 
 fn view_inner(s: &State) -> El<'_> {
+    ui::begin_pick_pass(s.active_dropdown, &s.dropdown_search, s.dark);
     let p = ui::pal_of(s.dark);
     let main: El = scrollable(
         container({
@@ -2666,6 +2912,7 @@ fn view_inner(s: &State) -> El<'_> {
     .style(ui::scroll_style)
     .width(Length::Fill)
     .height(Length::Fill)
+    .id(iced::widget::Id::new("main-page-scroll"))
     .into();
     let right = column![header_bar(s, p), main]
         .width(Length::Fill)
@@ -2784,7 +3031,11 @@ fn view_inner(s: &State) -> El<'_> {
                     scrollable(container(view_dialog(s, &s.dialog)).padding(24))
                         .style(ui::scroll_style)
                 )
-                .max_width(640)
+                .max_width(if matches!(&s.dialog, Dialog::Import(_)) {
+                    760
+                } else {
+                    640
+                })
                 .max_height(680)
                 .style(ui::modal_s)
             )
@@ -2853,7 +3104,11 @@ fn header_bar(s: &State, p: ui::P) -> El<'_> {
         )
         .padding([0, 12])
         .center_y(36)
-        .width(if phone() { 150.0 } else { 288.0 })
+        .width(if phone() {
+            Length::Fixed(150.0)
+        } else {
+            Length::FillPortion(1)
+        })
         .style(ui::outline(|p| ui::mix(p.bg, p.card, 0.4), |p| p.bd, 8.0)),
         Space::new().width(Length::Fill),
     ]
@@ -2871,7 +3126,7 @@ fn header_bar(s: &State, p: ui::P) -> El<'_> {
         .push(ui::vline(|p| p.bd, 24.into()))
         .push(ui::icon_btn(p, if s.dark { "sun" } else { "moon" }, 36.0).on_press(Msg::ToggleTheme))
         .push(iced::widget::stack![
-            ui::icon_btn(p, "bell", 36.0),
+            ui::icon_btn(p, "bell", 36.0).on_press(Msg::Go("settings:notif".into())),
             container(
                 container(Space::new())
                     .width(8)
@@ -2882,13 +3137,18 @@ fn header_bar(s: &State, p: ui::P) -> El<'_> {
             .align_top(Length::Fill)
             .padding([8, 9])
         ])
-        .push(ui::avatar_tint(
-            &s.me
-                .as_ref()
-                .map(|m| ui::user_initials(&m.name))
-                .unwrap_or_default(),
-            32.0,
-        ));
+        .push(
+            button(ui::avatar_tint(
+                &s.me
+                    .as_ref()
+                    .map(|m| ui::user_initials(&m.name))
+                    .unwrap_or_default(),
+                32.0,
+            ))
+            .padding(0)
+            .style(ui::kind_style(ui::K::Ghost))
+            .on_press(Msg::Go("settings:profile".into())),
+        );
     column![
         container(r)
             .padding(iced::Padding {
@@ -3072,23 +3332,31 @@ fn sidebar<'a>(s: &'a State, p: ui::P) -> El<'a> {
         if shown.is_empty() {
             continue;
         }
-        c = c.push(
-            container(
-                row![
-                    ui::tm(group.to_uppercase(), 11.0)
-                        .color(p.sbm)
-                        .width(Length::Fill),
-                    ui::icon("chevD", 12.0, p.sbm)
-                ]
-                .align_y(iced::Alignment::Center),
-            )
-            .padding(iced::Padding {
-                top: 10.0,
-                right: 12.0,
-                bottom: 4.0,
-                left: 12.0,
-            }),
-        );
+        if let Some((group_page, _)) = shown.first() {
+            c = c.push(
+                button(
+                    container(
+                        row![
+                            ui::tm(group.to_uppercase(), 11.0)
+                                .color(p.sbm)
+                                .width(Length::Fill),
+                            ui::icon("chevD", 12.0, p.sbm)
+                        ]
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .padding(iced::Padding {
+                        top: 10.0,
+                        right: 12.0,
+                        bottom: 4.0,
+                        left: 12.0,
+                    }),
+                )
+                .padding(0)
+                .style(ui::kind_style(ui::K::Ghost))
+                .width(Length::Fill)
+                .on_press(Msg::Go((*group_page).to_string())),
+            );
+        }
         for (k, label) in shown {
             let on = s.page == *k;
             let col = if on { p.pri_ink } else { p.sbi };
@@ -4224,16 +4492,27 @@ fn table_card<'a>(s: &'a State, o: &TblOpts) -> El<'a> {
     if !s.tbl.selected.is_empty() {
         foot_l.push_str(&format!(" · {} selected", s.tbl.selected.len()));
     }
-    let foot = row![
-        ui::muted(p, foot_l, 12.0),
-        Space::new().width(Length::Fill),
-        ui::btn(p, ui::K::Out, "Previous", None, true)
-            .on_press_maybe((pg > 1).then(|| Msg::PageTo(pg - 1))),
-        ui::btn(p, ui::K::Out, "Next", None, true)
-            .on_press_maybe((pg < pages).then(|| Msg::PageTo(pg + 1))),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
+    let mut foot = row![ui::muted(p, foot_l, 12.0), Space::new().width(Length::Fill)];
+    if !o.no_select
+        && !s.tbl.selected.is_empty()
+        && matches!(res.key, "people" | "companies")
+        && can(s, "lists", "edit")
+    {
+        foot = foot.push(
+            ui::btn(p, ui::K::Out, "Add to list", Some("plus"), true).on_press(Msg::OpenAddToList),
+        );
+    }
+    let foot = foot
+        .push(
+            ui::btn(p, ui::K::Out, "Previous", None, true)
+                .on_press_maybe((pg > 1).then(|| Msg::PageTo(pg - 1))),
+        )
+        .push(
+            ui::btn(p, ui::K::Out, "Next", None, true)
+                .on_press_maybe((pg < pages).then(|| Msg::PageTo(pg + 1))),
+        )
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
 
     let mut c = column![
         container(top).padding(iced::Padding {
@@ -4306,7 +4585,40 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
         let val = r.fields.get(col.key).cloned().unwrap_or_default();
         let label = format!("{}{}", col.label, if col.required { " *" } else { "" });
         let k = col.key.to_string();
-        let input: El = if col.kind == ColKind::Select {
+        let input: El = if is_multi_contact_field(&r.res, col.key) {
+            let values = contact_values(&val);
+            let mut rows = column![].spacing(6);
+            for (index, value) in values.iter().enumerate() {
+                let key = k.clone();
+                let input: El = if editable {
+                    ui::input(col.label, value)
+                        .on_input(move |value| Msg::ContactValue(key.clone(), index, value))
+                        .on_submit(Msg::Save)
+                        .into()
+                } else {
+                    ui::input(col.label, value).into()
+                };
+                let row: El = if editable && index > 0 {
+                    row![
+                        container(input).width(Length::Fill),
+                        ui::icon_btn(p, "x", 32.0).on_press(Msg::ContactRemove(k.clone(), index))
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center)
+                    .into()
+                } else {
+                    input
+                };
+                rows = rows.push(row);
+            }
+            if editable {
+                rows = rows.push(
+                    ui::btn(p, ui::K::Out, "Add another", Some("plus"), true)
+                        .on_press(Msg::ContactAdd(k.clone())),
+                );
+            }
+            rows.into()
+        } else if col.kind == ColKind::Select {
             let opts: Vec<String> = col.options.iter().map(|o| o.to_string()).collect();
             ui::pick(
                 opts,
@@ -4361,6 +4673,40 @@ fn view_record<'a>(s: &'a State, r: &'a RecordView) -> El<'a> {
     } else {
         for (_, e) in built {
             c = c.push(e);
+        }
+    }
+    if r.res == "lists" {
+        c = c.push(ui::tb("Members", 15.0).color(p.fg));
+        if s.list_members.is_empty() {
+            c = c.push(ui::muted(
+                p,
+                "No records have been added to this list yet.",
+                13.0,
+            ));
+        } else {
+            for member in &s.list_members {
+                let data = &member["data"];
+                let primary = if member["resource"] == "people" {
+                    sv(&data["name"])
+                } else {
+                    sv(&data["company"])
+                };
+                let secondary = if member["resource"] == "people" {
+                    sv(&data["company"])
+                } else {
+                    sv(&data["website"])
+                };
+                c = c.push(
+                    row![
+                        ui::t(primary, 14.0)
+                            .color(p.fg)
+                            .width(Length::FillPortion(1)),
+                        ui::muted(p, secondary, 13.0).width(Length::FillPortion(1)),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
         }
     }
     if let Some(id) = &r.id {
@@ -4872,8 +5218,77 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
                     )),
                 );
             }
+            if i.upload.is_none() {
+                let info = container(
+                    row![
+                        container(Space::new())
+                            .width(3)
+                            .height(Length::Fill)
+                            .style(ui::fill(|p| p.pri_ink, 2.0)),
+                        ui::muted(
+                            p,
+                            "Choose a CSV or Excel (.xlsx) file with one row per record and a header row. The first sheet of an Excel file is used. The file can have up to 20,000 rows and 10 MB.",
+                            12.0
+                        )
+                        .width(Length::Fill)
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(ui::outline(|p| p.card, |p| p.bd, 7.0));
+                return column![
+                    row![
+                        ui::tb(format!("Import {}", res.label), 16.0).color(p.fg),
+                        Space::new().width(Length::Fill),
+                        ui::icon_btn(p, "x", 28.0).on_press(Msg::DlgClose)
+                    ]
+                    .align_y(iced::Alignment::Center),
+                    ui::hline(|p| p.bd),
+                    container(steps_row).padding([0, 0]),
+                    info,
+                    column![
+                        ui::label("File").color(p.fg),
+                        iced::widget::button(
+                            container(
+                                row![
+                                    container(ui::tm("Choose file", 12.0).color(p.fg))
+                                        .padding([4, 8])
+                                        .style(ui::outline(|p| p.mutc, |p| p.bd, 5.0)),
+                                    ui::muted(p, "No file chosen", 12.0)
+                                ]
+                                .spacing(8)
+                                .align_y(iced::Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                        )
+                        .padding(0)
+                        .width(Length::Fill)
+                        .style(ui::kind_style(ui::K::Ghost))
+                        .on_press(Msg::Pick),
+                        ui::btn(p, ui::K::Out, "Download CSV template", None, true)
+                            .on_press(Msg::Template)
+                    ]
+                    .spacing(8),
+                    ui::hline(|p| p.bd),
+                    row![
+                        Space::new().width(Length::Fill),
+                        ui::btn(p, ui::K::Out, "Cancel", None, false).on_press(Msg::DlgClose)
+                    ]
+                ]
+                .spacing(10)
+                .width(Length::Fill)
+                .into();
+            }
             let mut c = column![
-                ui::tb(format!("Import {}", res.label), 18.0).color(p.fg),
+                row![
+                    ui::tb(format!("Import {}", res.label), 18.0).color(p.fg),
+                    Space::new().width(Length::Fill),
+                    ui::icon_btn(p, "x", 28.0).on_press(Msg::DlgClose)
+                ]
+                .align_y(iced::Alignment::Center),
+                ui::hline(|p| p.bd),
                 steps_row,
                 ui::muted(p, "Choose a CSV or Excel (.xlsx) file with one row per record and a header row. The first sheet of an Excel file is used. The file can have up to 20,000 rows and 10 MB.", 13.0),
                 row![
@@ -5240,6 +5655,58 @@ fn view_dialog<'a>(s: &'a State, d: &'a Dialog) -> El<'a> {
             ]
             .spacing(10)
             .max_width(640)
+            .into()
+        }
+        Dialog::AddToList(d) => {
+            let p = ui::pal_of(s.dark);
+            let mut choices = column![].spacing(10);
+            for (id, name) in &d.lists {
+                let id_for_toggle = id.clone();
+                choices = choices.push(
+                    ui::check(d.selected.contains(id))
+                        .label(name.clone())
+                        .on_toggle(move |on| Msg::ListToggle(id_for_toggle.clone(), on)),
+                );
+            }
+            if d.lists.is_empty() {
+                choices = choices.push(ui::muted(
+                    p,
+                    "No compatible lists found. Create a list first.",
+                    13.0,
+                ));
+            }
+            column![
+                row![
+                    ui::tb("Add selected records to lists", 16.0)
+                        .color(p.fg)
+                        .width(Length::Fill),
+                    ui::icon_btn(p, "x", 32.0).on_press(Msg::DlgClose)
+                ]
+                .align_y(iced::Alignment::Center),
+                ui::muted(
+                    p,
+                    format!(
+                        "{} {} selected. Choose one or more compatible lists.",
+                        d.record_ids.len(),
+                        if d.resource == "people" {
+                            "people"
+                        } else {
+                            "companies"
+                        }
+                    ),
+                    12.0
+                ),
+                scrollable(choices).height(240).style(ui::scroll_style),
+                row![
+                    Space::new().width(Length::Fill),
+                    ui::btn(p, ui::K::Out, "Cancel", None, false).on_press(Msg::DlgClose),
+                    ui::btn(p, ui::K::Pri, "Add to lists", None, false)
+                        .on_press_maybe((!d.selected.is_empty()).then_some(Msg::ListSubmit)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(12)
+            .max_width(560)
             .into()
         }
         Dialog::None => Space::new().into(),
@@ -5816,6 +6283,15 @@ fn app_theme(s: &State) -> Theme {
 
 impl From<ui::MenuEv> for Msg {
     fn from(e: ui::MenuEv) -> Msg {
-        Msg::Menu(e.0)
+        Msg::Menu(0, e.0, false)
+    }
+}
+
+impl From<ui::PickEv> for Msg {
+    fn from(e: ui::PickEv) -> Msg {
+        match e {
+            ui::PickEv::Toggle(id, open, multi) => Msg::Menu(id, open, multi),
+            ui::PickEv::Search(id, value) => Msg::DropdownSearch(id, value),
+        }
     }
 }

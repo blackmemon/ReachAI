@@ -410,14 +410,22 @@ pub fn format_value(key: &str, v: &str) -> String {
 }
 
 /// A whole cell: every separate value is formatted on its own, then the values are joined with "; ".
-/// Email, phone and other single-value columns are never split.
 pub fn format_cell(key: &str, raw: &str) -> String {
     let raw = raw.trim();
     if raw.is_empty() {
         return String::new();
     }
     match fmt_of(key) {
-        Fmt::Email => format_value(key, raw),
+        Fmt::Email => split_values(raw)
+            .iter()
+            .map(|x| format_value(key, x))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Fmt::Trim if key == "phone_number" => split_values(raw)
+            .iter()
+            .map(|x| format_value(key, x))
+            .collect::<Vec<_>>()
+            .join("; "),
         Fmt::Trim
             if key != "status"
                 && !key.ends_with("size")
@@ -801,6 +809,14 @@ mod tests {
         assert_eq!(
             format_cell("company", "microsoft;GOOGLE;amazon"),
             "Microsoft; Google; Amazon"
+        );
+        assert_eq!(
+            format_cell("email", "A@EXAMPLE.COM; b@example.com"),
+            "a@example.com; b@example.com"
+        );
+        assert_eq!(
+            format_cell("phone_number", "+1 555 000 0000 | +1 555 000 0001"),
+            "+1 555 000 0000; +1 555 000 0001"
         );
         assert_eq!(format_cell("name", "abby rozenberg"), "Abby Rozenberg");
         assert_eq!(format_cell("company", "Acme, Inc."), "Acme, Inc.");

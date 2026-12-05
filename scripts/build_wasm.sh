@@ -25,8 +25,9 @@ for pair in "reachai-public:public:/" "reachai-app:app:/app/"; do
   else
     echo "$bin: $before bytes (wasm-opt skipped)"
   fi
+  version=$(sha256sum "$OUT/$dir/${bin}_bg.wasm" | cut -c1-16)
   # Generated loader (no inline script, so the content security policy stays strict).
-  printf "import init from './%s.js';\ninit();\n" "$bin" > "$OUT/$dir/loader.js"
+  printf "import init from './%s.js?v=%s';\ninit(new URL('./%s_bg.wasm?v=%s', import.meta.url));\n" "$bin" "$version" "$bin" "$version" > "$OUT/$dir/loader.js"
   cat > "$OUT/$dir/index.html" <<HTML
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

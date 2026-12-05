@@ -2657,6 +2657,7 @@ pub fn filter_row<'a>(s: &'a State, p: ui::P, cols: &[(&'static str, &'static st
             ui::pick(opts, Some(sel), move |v| {
                 Msg::FilterPick(k.clone(), if v == all2 { "Any".into() } else { v })
             })
+            .multi_select()
             .width(Length::Fixed(160.0)),
         );
     }
@@ -2994,13 +2995,14 @@ pub fn filter_drawer(s: &State) -> El<'_> {
             .q
             .filters
             .iter()
-            .find(|f| f.col == col.key && f.op == "eq")
+            .find(|f| f.col == col.key && (f.op == "eq" || f.op == "in"))
             .map(|f| f.value.clone());
         opts.insert(0, "Any".to_string());
         blocks = blocks.push(
             column![
                 ui::label(col.label.to_string()).color(p.fg),
                 ui::pick(opts, sel, move |v| Msg::FilterPick(key.clone(), v))
+                    .multi_select()
                     .placeholder(format!("Select {}", col.label.to_lowercase()))
                     .width(Length::Fill)
             ]

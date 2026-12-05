@@ -798,17 +798,46 @@ pub fn menu_style(th: &Theme) -> iced::overlay::menu::Style {
         shadow: Shadow::default(),
     }
 }
-/// Menu events of a dropdown (open / closed). The app message type implements `From<MenuEv>`.
+/// Events emitted by the legacy native pick-list wrapper.
 #[derive(Debug, Clone, Copy)]
 pub struct MenuEv(pub bool);
 
-thread_local! { static MENU_EPOCH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+#[derive(Debug, Clone)]
+pub enum PickEv {
+    Toggle(u32, bool, bool),
+    Search(u32, String),
+}
+
+thread_local! {
+    static MENU_EPOCH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PICK_CURSOR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ACTIVE_PICK: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static PICK_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
+    static PICK_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub fn begin_pick_pass(active: Option<u32>, query: &str, dark: bool) {
+    PICK_CURSOR.with(|cursor| cursor.set(0));
+    ACTIVE_PICK.with(|current| current.set(active));
+    PICK_QUERY.with(|current| *current.borrow_mut() = query.to_string());
+    PICK_DARK.with(|current| current.set(dark));
+}
 
 /// Closes every open dropdown menu (Escape). The pick list keeps its "open" flag in widget state, and
 /// the state is dropped when the widget at that place in the tree changes type, so the next view wraps
 /// the lists differently (see `menu_wrap`).
 pub fn reset_menus() {
     MENU_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
+    ACTIVE_PICK.with(|current| current.set(None));
+    PICK_QUERY.with(|current| current.borrow_mut().clear());
+}
+
+fn next_pick_id() -> u32 {
+    PICK_CURSOR.with(|cursor| {
+        let id = cursor.get();
+        cursor.set(id.wrapping_add(1));
+        id
+    })
 }
 
 /// Wraps a dropdown so that `reset_menus` drops its open state.
@@ -863,7 +892,7 @@ where
     }
 }
 
-pub fn pick<'a, T, L, V, M>(
+pub fn native_pick<'a, T, L, V, M>(
     options: L,
     selected: Option<V>,
     on: impl Fn(T) -> M + 'a,
@@ -886,6 +915,241 @@ where
         width: Length::Shrink,
     }
 }
+
+pub struct SearchPick<'a, M> {
+    options: Vec<String>,
+    selected: Vec<String>,
+    placeholder: String,
+    width: Length,
+    id: u32,
+    open: bool,
+    multi: bool,
+    query: String,
+    palette: P,
+    on: std::rc::Rc<dyn Fn(String) -> M + 'a>,
+}
+
+impl<'a, M> SearchPick<'a, M> {
+    pub fn placeholder(mut self, value: impl Into<String>) -> Self {
+        self.placeholder = value.into();
+        self
+    }
+
+    pub fn width(mut self, value: impl Into<Length>) -> Self {
+        self.width = value.into();
+        self
+    }
+
+    pub fn multi_select(mut self) -> Self {
+        self.multi = true;
+        self
+    }
+}
+
+impl<'a, M> From<SearchPick<'a, M>> for Element<'a, M>
+where
+    M: Clone + From<PickEv> + 'a,
+{
+    fn from(p: SearchPick<'a, M>) -> Self {
+        let label = if p.selected.is_empty() {
+            p.placeholder.clone()
+        } else {
+            p.selected.join(", ")
+        };
+        let trigger = button(
+            iced::widget::row![
+                tm(label, 14.0).color(p.palette.fg).width(Length::Fill),
+                icon("chevD", 14.0, p.palette.mfg)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(p.width)
+        .padding([9.0, 12.0])
+        .style(pick_trigger_style)
+        .on_press(M::from(PickEv::Toggle(p.id, !p.open, p.multi)));
+
+        let mut content = iced::widget::column![trigger].spacing(0);
+        if p.open {
+            let id = p.id;
+            let query = p.query.to_lowercase();
+            let search = input("Search options...", &p.query)
+                .on_input(move |value| M::from(PickEv::Search(id, value)));
+            let search_row = iced::widget::row![
+                container(search).width(Length::FillPortion(1)),
+                Space::new().width(Length::FillPortion(1))
+            ]
+            .width(p.width);
+
+            let visible: Vec<String> = p
+                .options
+                .iter()
+                .filter(|option| option.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+            let mut items = iced::widget::column![].spacing(2);
+            for option in visible.iter() {
+                let selected = p.selected.contains(option);
+                let marker: Element<'a, M> = if selected {
+                    icon("check", 14.0, p.palette.pri_ink).into()
+                } else {
+                    Space::new().width(14).into()
+                };
+                let mut next = p.selected.clone();
+                if !p.multi {
+                    next = vec![option.clone()];
+                } else if option == "Any" || option == "(ignore)" || option.starts_with("All ") {
+                    next = if selected {
+                        Vec::new()
+                    } else {
+                        vec![option.clone()]
+                    };
+                } else {
+                    next.retain(|value| {
+                        value != "Any" && value != "(ignore)" && !value.starts_with("All ")
+                    });
+                    if selected {
+                        next.retain(|value| value != option);
+                    } else {
+                        next.push(option.clone());
+                    }
+                }
+                let on = p.on.clone();
+                items = items.push(
+                    button(
+                        iced::widget::row![
+                            container(marker).width(18),
+                            tm(option.clone(), 13.0)
+                                .color(p.palette.fg)
+                                .width(Length::Fill)
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(32)
+                    .padding([0, 8])
+                    .style(pick_option_style(selected))
+                    .on_press(on(if p.multi {
+                        next.join(",")
+                    } else {
+                        option.clone()
+                    })),
+                );
+            }
+            if visible.is_empty() {
+                items = items
+                    .push(container(tm("No options found", 12.0).color(p.palette.mfg)).padding(8));
+            }
+            let list_height = (visible.len().min(6).max(1) as f32) * 34.0;
+            let menu = container(
+                iced::widget::column![
+                    search_row,
+                    scrollable(items)
+                        .height(Length::Fixed(list_height))
+                        .style(scroll_style)
+                ]
+                .spacing(8),
+            )
+            .padding(8)
+            .width(p.width)
+            .style(menu_container_style);
+            content = content.push(menu);
+        }
+        content.width(p.width).into()
+    }
+}
+
+fn pick_trigger_style(th: &Theme, status: button::Status) -> button::Style {
+    let p = pal(th);
+    button::Style {
+        background: Some(Background::Color(mix(p.bg, p.card, 0.4))),
+        text_color: p.fg,
+        border: Border {
+            color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                p.pri_ink
+            } else {
+                p.bd
+            },
+            width: 1.0,
+            radius: border::radius(8),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn pick_option_style(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |th, status| {
+        let p = pal(th);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if selected || hovered {
+                Some(Background::Color(p.mutc))
+            } else {
+                None
+            },
+            text_color: if selected { p.pri_ink } else { p.fg },
+            border: border::rounded(6),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+fn menu_container_style(th: &Theme) -> container::Style {
+    let p = pal(th);
+    container::Style {
+        background: Some(Background::Color(p.pop)),
+        border: Border {
+            color: p.bd,
+            width: 1.0,
+            radius: border::radius(8),
+        },
+        shadow: Shadow::default(),
+        text_color: None,
+        snap: true,
+    }
+}
+
+pub fn pick<'a, T, L, V, M>(
+    options: L,
+    selected: Option<V>,
+    on: impl Fn(String) -> M + 'a,
+) -> SearchPick<'a, M>
+where
+    T: ToString + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone + From<PickEv> + 'a,
+{
+    let selected = selected
+        .map(|value| value.borrow().to_string())
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    let id = next_pick_id();
+    SearchPick {
+        options: options.borrow().iter().map(ToString::to_string).collect(),
+        selected,
+        placeholder: String::new(),
+        width: Length::Shrink,
+        id,
+        open: ACTIVE_PICK.with(|active| active.get() == Some(id)),
+        multi: false,
+        query: PICK_QUERY.with(|query| query.borrow().clone()),
+        palette: if PICK_DARK.with(|dark| dark.get()) {
+            DARK
+        } else {
+            LIGHT
+        },
+        on: std::rc::Rc::new(on),
+    }
+}
+
 pub fn check_style(th: &Theme, st: checkbox::Status) -> checkbox::Style {
     let p = pal(th);
     let on = match st {

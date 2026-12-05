@@ -407,6 +407,28 @@ async fn route_authed(app: &App, rq: &Rq, ctx: &Ctx, s: &[&str]) -> Result<Resp,
                 .collect::<Result<_, _>>()?;
             ok(json!({"deleted": app.delete(ctx, res, &ids).await?}))
         }
+        (&Method::GET, ["api", "lists", id, "members"]) => {
+            ok(json!(app.list_members(ctx, uuid(id)?).await?))
+        }
+        (&Method::POST, ["api", "lists", "members"]) => {
+            let b: Value = rq.json()?;
+            let ids = |key: &str| -> Result<Vec<Uuid>, AppError> {
+                b.get(key)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| AppError::BadRequest(format!("Send an array in '{key}'.")))?
+                    .iter()
+                    .map(|v| uuid(v.as_str().unwrap_or("")))
+                    .collect()
+            };
+            let resource = b
+                .get("resource")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::BadRequest("Send a resource.".into()))?;
+            let added = app
+                .add_records_to_lists(ctx, &ids("list_ids")?, resource, &ids("record_ids")?)
+                .await?;
+            ok(json!({"added": added}))
+        }
         (&Method::GET, ["api", "records", res, "import", "template"]) => Ok(file_resp(
             &format!("{res}-template.csv"),
             "text/csv",
